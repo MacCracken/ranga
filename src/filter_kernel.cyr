@@ -145,10 +145,9 @@ fn _fk_blur_pass_h(src, acc, w, h, kernel, klen, radius) {
                 if (sx < 0) { sx = 0; }
                 if (sx > w - 1) { sx = w - 1; }
                 var idx = (y * w + sx) * 4;
-                # Arithmetic written INLINE rather than through _fk_fma /
-                # _fk_u8_to_f32. Cyrius leaves general inlining off by default
-                # (_INLINE_OK, compiler-internal), so each helper is a real
-                # call — six per tap here, on the hottest loop in the library.
+                # Arithmetic written out rather than through _fk_fma /
+                # _fk_u8_to_f32. A helper that is not marked `#inline` is a real
+                # call: six per tap here, on the hottest loop in the library.
                 var sr: f32 = f32_from(f64_from(load8(src + idx)));
                 var sg: f32 = f32_from(f64_from(load8(src + idx + 1)));
                 var sb: f32 = f32_from(f64_from(load8(src + idx + 2)));
@@ -913,8 +912,8 @@ fn bilateral(buf, radius, sigma_space, sigma_color, err_out) {
                     var sg: f32 = f32_from(f64_from(load8(sp + si + 1)));
                     var sb: f32 = f32_from(f64_from(load8(sp + si + 2)));
                     var spw: f32 = load32(sw_tab + ((by + radius) * diameter + (bx + radius)) * 4);
-                    # Inline arithmetic — see the blur passes: helper calls are
-                    # real calls, and this is the innermost loop of the module.
+                    # Arithmetic written out, as in the blur passes: this is the
+                    # innermost loop of the module.
                     var dr: f32 = sr - cr;
                     var dg: f32 = sg - cg;
                     var db: f32 = sb - cb;

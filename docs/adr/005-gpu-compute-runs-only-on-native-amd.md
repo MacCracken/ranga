@@ -1,7 +1,43 @@
-# 005 — GPU compute runs only on the native AMD backend
+# 005 — GPU compute runs only on backends that compile ranga's kernels
 
-**Status**: Accepted
+**Status**: Accepted. Amended 2026-12-24 (ranga 2.5.0): native NVIDIA joined native AMD on
+the allowlist. The rule is unchanged. The file name, and everything below the amendment,
+describe the state at mabda 4.2.0.
 **Date**: 2026-11-13
+
+## Amendment, 2026-12-24: NVIDIA is allowed (mabda 4.4.0, ranga 2.5.0)
+
+The rule below says a backend is added when mabda compiles ranga's kernels on it and a
+hardware suite passes there. Both hold for native NVIDIA:
+
+- **It compiles them.** mabda 4.4.0 ships its SPIR-V to SM75 compiler. ranga's twelve
+  kernels compile for SM75 at mabda 4.5.4 with the binding counts ranga passes, which
+  `tests/gpu_kernels.tcyr` checks on every host, with or without a card.
+- **It reads the same bindings.** `gpu_compute_dispatch` reads one count-prefixed binding
+  array on both native backends, and NVIDIA refuses SPIR-V it cannot compile instead of
+  uploading it (both since mabda 4.3.0).
+- **It computes the same pixels.** mabda runs ranga's kernels on a TU116 (GeForce GTX 1660
+  SUPER, nouveau) in its own release gate, `make test-nvidia-ranga-kernels-e2e`: at 4.5.3,
+  all twelve on a whole image, against hashes from an interpreter that is neither
+  compiler. The SPIR-V ranga 2.5.0 emits is 12 to 16 bytes shorter than what mabda tested
+  (the entry-point interface, below), and compiles to byte-identical SM75 and GFX9 code.
+  mabda also ran ranga 2.4.0's own suites on that card with the guard lifted, at 4.5.0: 279
+  assertions passed and 32 failed. The 32 asserted the state before: 31 that NVIDIA refuses
+  compute, and one that mabda cannot lower the bilinear resize, which failed on AMD too.
+  2.5.0 replaces them: the operations have to succeed, with the right pixels.
+
+`gpu_context_supports_compute` returns 1 for `BACKEND_KIND_AMD` and `BACKEND_KIND_NVIDIA`,
+and 0 for every other kind and for a null context. `tests/gpu_nvidia.tcyr` expects every
+operation to succeed on an NVIDIA context with the AMD suites' pixels and mabda's hashes.
+2.5.0's own binaries have not been run on an NVIDIA card; `docs/development/state.md` says
+how to.
+
+wgpu stays off the list. mabda's wgpu dispatch works since 4.3.1, for WGSL and SPIR-V, but
+nothing in ranga has run on it, so the second half of the rule is not met.
+
+While it was at this, 2.5.0 also made the kernels' SPIR-V valid: their entry point listed
+the storage buffers in its interface, which SPIR-V allows only from version 1.4, and the
+modules declare 1.3. Neither of mabda's compilers minded; `spirv-val` rejected all twelve.
 
 ## Context
 

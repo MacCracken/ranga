@@ -1,15 +1,42 @@
 # gpu_hw.cyr — shared by the GPU suites that gate assertions on a context.
 #
-# Each suite names HW_N, the assertions in its gated section, as counted on an
-# AMD host. With no context, gpu_hw_skipped prints that count, so a CI log on a
-# runner with no GPU says how much went untested instead of passing quietly.
-# With a context, gpu_hw_check asserts the section ran exactly HW_N, so the
-# number cannot drift as assertions are added.
+# Each suite names HW_N, the assertions in its gated section. With no context,
+# gpu_hw_skipped prints that count, so a CI log on a runner with no GPU says how
+# much went untested instead of passing quietly. With a context, gpu_hw_check
+# asserts the section ran exactly HW_N, so the number cannot drift as assertions
+# are added.
+
+# A context on this host's GPU: native AMD if there is one, else native NVIDIA.
+# The two compile the same SPIR-V and the suites expect the same bytes from
+# both, so they run on either card. 0 with the last code in `err` when neither
+# opens. On a host with both cards, gpu_nvidia.tcyr covers the second.
+fn gpu_hw_open(err) {
+    var c = gpu_context_new_amd(err);
+    if (c != 0) { return c; }
+    return gpu_context_new_nvidia(err);
+}
+
+# Serve `k` more fl_alloc calls, then refuse: every one after them, or with
+# `only` = 1 just the next, as when another thread frees memory in between.
+# fl_fail_after(-1) ends it either way.
+#
+# A builder that forgets one failure goes on and hands back a wrong result, and
+# only the second form shows that: under the first the later calls fail too.
+# fl_fail_after has no such form, so its counter is started where the call after
+# the refused one wraps it negative.
+fn gpu_refuse_alloc(k, only) {
+    fl_fail_after(k);
+    if (only == 1) {
+        _fl_fail_after = 0x7FFFFFFFFFFFFFFE;
+        _fl_fail_n = 0x7FFFFFFFFFFFFFFE - k;
+    }
+    return 0;
+}
 
 fn gpu_hw_skipped(n) {
     print("  SKIPPED: ", 11);
     fmt_int(n);
-    println(" hardware assertions (no AMD GPU context on this host)");
+    println(" hardware assertions (no AMD or NVIDIA GPU context on this host)");
     return 0;
 }
 
@@ -18,8 +45,8 @@ fn gpu_hw_check(from, n) {
     return 0;
 }
 
-# The NVIDIA suite's skip line. Its gate is a different context constructor, so
-# the AMD wording above would misreport which card was missing.
+# The NVIDIA suite's skip line. It opens an NVIDIA context and no other, so the
+# wording above would misreport which card was missing.
 fn gpu_hw_skipped_nvidia(n) {
     print("  SKIPPED: ", 11);
     fmt_int(n);

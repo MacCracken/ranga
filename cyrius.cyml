@@ -14,7 +14,7 @@ description = "ranga — core image processing: colour spaces, blend modes, pixe
 license = "GPL-3.0-only"
 repository = "https://github.com/MacCracken/ranga"
 language = "cyrius"
-cyrius = "6.7.18"
+cyrius = "6.7.24"
 
 [build]
 entry = "src/main.cyr"
@@ -163,18 +163,28 @@ stdlib = [
 # locally and bypasses the commit-pin verification cyrius.lock records.
 [deps.prakash]
 git = "https://github.com/MacCracken/prakash.git"
-tag = "2.15.2"
+tag = "2.16.0"
 modules = ["dist/prakash.cyr"]
 optional = true
 
 [deps.ai-hwaccel]
 git = "https://github.com/MacCracken/ai-hwaccel.git"
-tag = "2.5.6"
+tag = "2.6.0"
 modules = ["dist/ai-hwaccel.cyr"]
 optional = true
 
 [deps.mabda]
 git = "https://github.com/MacCracken/mabda.git"
-tag = "4.2.0"
+tag = "4.5.4"
 modules = ["dist/mabda.cyr"]
 optional = true
+
+# Only tests/hisab_names.tcyr uses it: hisab's bundle and ranga's in one program.
+# `scope = "test"` keeps it out of every consumer's resolve, and `optional` keeps
+# its 4.4 MB out of every other test's compile; that one test includes it itself.
+[deps.hisab]
+git = "https://github.com/MacCracken/hisab.git"
+tag = "3.6.0"
+modules = ["dist/hisab.cyr"]
+optional = true
+scope = "test"

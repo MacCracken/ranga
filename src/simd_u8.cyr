@@ -228,7 +228,8 @@ fn _sx_rgb_mask16(out) {
 # results into adjacent lanes, and the two packs narrow i32 -> i16 -> u8.
 #
 # The whole loop is inside one asm block — a per-2-pixel function call would
-# cost more than the vectorisation saves, since Cyrius does not inline.
+# cost more than the vectorisation saves, and Cyrius never inlines a function
+# with an asm body.
 # Every byte below came from `as` + `objdump`, INCLUDING the two branch
 # displacements (0x3b forward, 0xc5 backward); hand-counting a rel8 is exactly
 # the kind of thing that silently jumps into the middle of an instruction.

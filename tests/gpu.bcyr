@@ -5,18 +5,17 @@
 # frame everywhere except the blur, which uses the `i % 256` frame, and dst 64
 # for blend and dissolve.
 #
-# Needs the gpu feature (`cyrius deps --features gpu`) and an AMD GPU that mabda's
-# native backend can open. The CPU half runs on every host. Without a GPU, the
-# GPU half prints one SKIPPED line instead of timings.
+# Needs the gpu feature (`cyrius deps --features gpu`) and an AMD or NVIDIA GPU
+# that mabda's native backends can open. The CPU half runs on every host. Without
+# a GPU, the GPU half prints one SKIPPED line instead of timings.
 #
-# WHAT IS MISSING. Five GPU benchmarks print `MISSING:` instead of a time,
-# because the port has no implementation yet (roadmap 2.5.x):
+# WHAT IS MISSING. Four GPU benchmarks print `MISSING:` instead of a time,
+# because the port has no implementation yet (docs/development/roadmap.md, GPU):
 #   gpu_blend_normal_1080p                        no blend kernel
 #   gpu_gaussian_blur_r3_1080p                    no loop helpers in gpu_spirv
 #   gpu_noise_gaussian_1080p                      no log/sin/cos in the lowerer
-#   gpu_resize_bilinear_1080p_to_720p             over mabda's 256-id cap
 #   gpu_chain_invert_brightness_saturation_1080p  no GpuChain
-# The first four are probed once with a real call. When an operation stops
+# The first three are probed once with a real call. When an operation stops
 # reporting UNSUPPORTED it is timed, so this list cannot go stale silently.
 #
 # Every GPU call uploads the frame, dispatches and reads it back, as Rust's did.
@@ -37,6 +36,7 @@ include "src/gpu_kernels.cyr"
 include "src/gpu_context.cyr"
 include "src/gpu_buffer.cyr"
 include "src/gpu_pipeline.cyr"
+include "tests/gpu_hw.cyr"
 
 var W = 1920;
 var H = 1080;
@@ -175,9 +175,9 @@ fn main(): i64 {
     F_CFADE = mk_uniform(128);
     F_GEO = mk_uniform(128);
 
-    CTX = gpu_context_new_amd(gerr);
+    CTX = gpu_hw_open(gerr);
     if (CTX == 0) {
-        println("  SKIPPED: 13 GPU benchmarks (no AMD GPU context on this host)");
+        println("  SKIPPED: 13 GPU benchmarks (no AMD or NVIDIA GPU context on this host)");
     }
 
     # In Rust's order: each GPU benchmark, then its CPU counterpart.
@@ -210,8 +210,9 @@ fn main(): i64 {
     if (CTX != 0) { frame("gpu_crop_1080p_to_720p", 20, &w_gpu_crop); }
     frame("cpu_crop_1080p_to_720p", 200, &w_cpu_crop);
     if (CTX != 0) {
-        gpu_or_missing("gpu_resize_bilinear_1080p_to_720p", 20, &w_gpu_resize_bl,
-          "over mabda's 256-id cap");
+        # One call first, as gpu_or_missing's probe did: it compiles the kernel.
+        pixel_buffer_free(gpu_resize(CTX, F_GEO, 1280, 720, SF_BILINEAR, gerr));
+        frame("gpu_resize_bilinear_1080p_to_720p", 20, &w_gpu_resize_bl);
     }
     frame("cpu_resize_bilinear_1080p_to_720p", 5, &w_cpu_resize_bl);
     if (CTX != 0) { frame("gpu_flip_horizontal_1080p", 20, &w_gpu_flip_h); }

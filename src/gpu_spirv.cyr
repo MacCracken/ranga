@@ -18,10 +18,11 @@
 # module that is byte-for-byte plausible and rejected by every consumer.
 #
 # WHAT THE TARGET ACCEPTS. ranga may only emit what mabda's `spirv_lower_module`
-# turns into GFX9. When this emitter was written (mabda 4.0.x), `OpLoopMerge`
-# and `OpPhi` were rejected outright and f64 was gated off natively. So the
-# kernels are straight-line code plus if/else, in f32 or u32. mabda 4.1.0 lowers
-# loops and phi, and 4.2.0 enables f64 (MABDA_NATIVE_F64 = 1). This builder has
+# lowers for both GFX9 and SM75. When this emitter was written (mabda 4.0.x),
+# `OpLoopMerge` and `OpPhi` were rejected outright and f64 was gated off natively.
+# So the kernels are straight-line code plus if/else, in f32 or u32. mabda 4.1.0
+# lowers loops and phi, 4.2.0 enables f64 (MABDA_NATIVE_F64 = 1), and 4.4.0
+# compiles the same SPIR-V for NVIDIA and takes nested ifs. This builder has
 # no loop helpers yet. What mabda accepts today is in
 # docs/architecture/001-mabda-native-gpu-constraints.md.
 #
@@ -31,7 +32,10 @@
 #     +56 glsl ext-inst set id               +64 error flag
 
 var _SV_MAGIC   = 0x07230203;
-var _SV_VERSION = 0x00010300;   # SPIR-V 1.3 — what mabda's parser expects
+# SPIR-V 1.3. mabda reads the header and never checks this word, but a validator
+# does: up to 1.3 an entry point's interface lists its Input and Output variables
+# and nothing else. From 1.4 it must list every global variable it uses.
+var _SV_VERSION = 0x00010300;
 var _SV_HDR_WORDS = 5;
 
 # Spec-fixed values mabda does not name. These come from the SPIR-V
@@ -61,6 +65,7 @@ fn _sv_buf_new() {
     return b;
 }
 
+#must_use
 fn _sv_buf_push(b, w) {
     var len = load64(b + 8);
     var cap = load64(b + 16);
@@ -103,8 +108,17 @@ fn spv_new() {
     store64(s + 24, _sv_buf_new());
     # Ids start at 1 — 0 is reserved by the format as "no id".
     store64(s + 32, 1);
-    store64(s + 40, vec_new());
-    store64(s + 48, vec_new());
+    # From the freelist, so spv_free gives them back; vec_new's come from alloc(),
+    # which frees nothing.
+    store64(s + 40, vec_new_a(fl_allocator()));
+    store64(s + 48, vec_new_a(fl_allocator()));
+    # All six or none: the emitters write through them unchecked. +32 is the next
+    # id, never 0.
+    var i = 0;
+    while (i < 7) {
+        if (load64(s + i * 8) == 0) { spv_free(s); return 0; }
+        i = i + 1;
+    }
     return s;
 }
 
@@ -114,13 +128,18 @@ fn spv_free(s) {
     _sv_buf_free(load64(s + 8));
     _sv_buf_free(load64(s + 16));
     _sv_buf_free(load64(s + 24));
-    var i = 0;
-    var tc = load64(s + 40);
-    while (i < vec_len(tc)) { fl_free(vec_get(tc, i)); i = i + 1; }
-    i = 0;
-    var cc = load64(s + 48);
-    while (i < vec_len(cc)) { fl_free(vec_get(cc, i)); i = i + 1; }
+    _sv_cache_free(load64(s + 40));
+    _sv_cache_free(load64(s + 48));
     fl_free(s);
+    return RG_ERR_NONE;
+}
+
+# Free an interning cache: its records, then the vec.
+fn _sv_cache_free(cache) {
+    if (cache == 0) { return RG_ERR_NONE; }
+    var i = 0;
+    while (i < vec_len(cache)) { fl_free(vec_get(cache, i)); i = i + 1; }
+    vec_free_a(fl_allocator(), cache);
     return RG_ERR_NONE;
 }
 
@@ -134,21 +153,29 @@ fn spv_id(s) {
 #must_use
 fn spv_failed(s) { return load64(s + 64); }
 
+# Mark the builder failed: spv_finish refuses it from then on. Every allocation
+# that fails while a module is being built has to end here, whoever asked for it,
+# because the kernels go on emitting and do not look at what each call returns.
+fn _sv_fail(s) {
+    store64(s + 64, 1);
+    return RG_ERR_ALLOCATION;
+}
+
+# Append one word to `buf`, a buffer of builder `s`.
+fn _sv_word(s, buf, w) {
+    if (_sv_buf_push(buf, w) != RG_ERR_NONE) { return _sv_fail(s); }
+    return RG_ERR_NONE;
+}
+
 # Emit one instruction into `buf`: the (wordcount << 16 | opcode) header
 # followed by `n` operand words read from `ops`. The wordcount INCLUDES the
 # header word, which is the single most common thing to get wrong — a header
 # claiming the wrong length silently reinterprets every following instruction.
 fn _sv_emit(s, buf, op, ops, n) {
-    if (_sv_buf_push(buf, ((n + 1) << 16) | op) != RG_ERR_NONE) {
-        store64(s + 64, 1);
-        return RG_ERR_ALLOCATION;
-    }
+    if (_sv_word(s, buf, ((n + 1) << 16) | op) != RG_ERR_NONE) { return RG_ERR_ALLOCATION; }
     var i = 0;
     while (i < n) {
-        if (_sv_buf_push(buf, load64(ops + i * 8)) != RG_ERR_NONE) {
-            store64(s + 64, 1);
-            return RG_ERR_ALLOCATION;
-        }
+        if (_sv_word(s, buf, load64(ops + i * 8)) != RG_ERR_NONE) { return RG_ERR_ALLOCATION; }
         i = i + 1;
     }
     return RG_ERR_NONE;
@@ -183,15 +210,20 @@ fn _sv_cache_find(cache, kind, a, b, c) {
     return 0;
 }
 
-fn _sv_cache_put(cache, kind, a, b, c, id) {
+# A record that cannot be stored marks the builder failed, so spv_finish refuses
+# it: the next request for the same type would otherwise declare it a second time.
+fn _sv_cache_put(s, cache, kind, a, b, c, id) {
     var e = fl_alloc(_SV_CACHE_REC);
-    if (e == 0) { return RG_ERR_ALLOCATION; }
+    if (e == 0) { return _sv_fail(s); }
     store64(e, kind);
     store64(e + 8, a);
     store64(e + 16, b);
     store64(e + 24, c);
     store64(e + 32, id);
-    vec_push(cache, e);
+    if (vec_push_a(fl_allocator(), cache, e) != 0) {
+        fl_free(e);
+        return _sv_fail(s);
+    }
     return RG_ERR_NONE;
 }
 
@@ -203,7 +235,7 @@ fn _sv_decl(s, kind, a, b, c, op, ops, n) {
     var id = spv_id(s);
     store64(ops, id);
     _sv_emit(s, load64(s + 16), op, ops, n);
-    _sv_cache_put(load64(s + 40), kind, a, b, c, id);
+    _sv_cache_put(s, load64(s + 40), kind, a, b, c, id);
     return id;
 }
 
@@ -271,7 +303,7 @@ fn spv_type_runtime_array(s, elem, stride) {
     store64(&d + 8, SPIRV_DECO_ARRAY_STRIDE);
     store64(&d + 16, stride);
     _sv_emit(s, load64(s + 8), SPIRV_OP_DECORATE, &d, 3);
-    _sv_cache_put(load64(s + 40), 7, elem, stride, 0, id);
+    _sv_cache_put(s, load64(s + 40), 7, elem, stride, 0, id);
     return id;
 }
 
@@ -297,7 +329,7 @@ fn spv_type_struct1(s, member) {
     store64(&md + 16, _SV_DECO_OFFSET);
     store64(&md + 24, 0);
     _sv_emit(s, load64(s + 8), _SV_OP_MEMBER_DECORATE, &md, 4);
-    _sv_cache_put(load64(s + 40), 8, member, 0, 0, id);
+    _sv_cache_put(s, load64(s + 40), 8, member, 0, 0, id);
     return id;
 }
 
@@ -323,7 +355,7 @@ fn spv_const(s, ty, value) {
     var id = spv_id(s);
     store64(&ops + 8, id);
     _sv_emit(s, load64(s + 16), SPIRV_OP_CONSTANT, &ops, 3);
-    _sv_cache_put(load64(s + 48), 10, ty, value, 0, id);
+    _sv_cache_put(s, load64(s + 48), 10, ty, value, 0, id);
     return id;
 }
 
@@ -405,22 +437,22 @@ fn spv_preamble(s, name, local_x, local_y, local_z, entry_fn, iface, n_iface) {
     # entry point's name — they are different strings of different lengths, and
     # a wordcount taken from the wrong one silently reinterprets everything
     # after it.
-    _sv_buf_push(pre, ((2 + _sv_str_words("GLSL.std.450")) << 16) | SPIRV_OP_EXT_INST_IMPORT);
-    _sv_buf_push(pre, glsl);
-    _sv_str_emit(pre, "GLSL.std.450");
+    _sv_word(s, pre, ((2 + _sv_str_words("GLSL.std.450")) << 16) | SPIRV_OP_EXT_INST_IMPORT);
+    _sv_word(s, pre, glsl);
+    _sv_str_emit(s, pre, "GLSL.std.450");
 
     store64(&ops, _SV_ADDRESSING_LOGICAL);
     store64(&ops + 8, _SV_MEMORY_GLSL450);
     _sv_emit(s, pre, SPIRV_OP_MEMORY_MODEL, &ops, 2);
 
     # OpEntryPoint: model, function, name-literal, then the interface ids.
-    _sv_buf_push(pre, ((3 + _sv_str_words(name) + n_iface) << 16) | SPIRV_OP_ENTRY_POINT);
-    _sv_buf_push(pre, SPIRV_EXEC_MODEL_GLCOMPUTE);
-    _sv_buf_push(pre, entry_fn);
-    _sv_str_emit(pre, name);
+    _sv_word(s, pre, ((3 + _sv_str_words(name) + n_iface) << 16) | SPIRV_OP_ENTRY_POINT);
+    _sv_word(s, pre, SPIRV_EXEC_MODEL_GLCOMPUTE);
+    _sv_word(s, pre, entry_fn);
+    _sv_str_emit(s, pre, name);
     var i = 0;
     while (i < n_iface) {
-        _sv_buf_push(pre, load64(iface + i * 8));
+        _sv_word(s, pre, load64(iface + i * 8));
         i = i + 1;
     }
 
@@ -439,7 +471,7 @@ fn spv_preamble(s, name, local_x, local_y, local_z, entry_fn, iface, n_iface) {
 #must_use
 fn _sv_str_words(str) { return (strlen(str) / 4) + 1; }
 
-fn _sv_str_emit(buf, str) {
+fn _sv_str_emit(s, buf, str) {
     var n = strlen(str);
     var words = (n / 4) + 1;
     var i = 0;
@@ -451,7 +483,7 @@ fn _sv_str_emit(buf, str) {
             if (idx < n) { w = w | (load8(str + idx) << (j * 8)); }
             j = j + 1;
         }
-        _sv_buf_push(buf, w);
+        if (_sv_word(s, buf, w) != RG_ERR_NONE) { return RG_ERR_ALLOCATION; }
         i = i + 1;
     }
     return RG_ERR_NONE;

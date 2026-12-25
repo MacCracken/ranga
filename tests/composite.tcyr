@@ -742,6 +742,18 @@ test_group("nan parity");
 
 var qnan = f32_from(_RG_NAN);
 
+# The cast every transition and gradient ends in, `(v + 0.5).clamp(0.0, 255.0) as
+# u8`, at each of its edges. No image reaches the two ends, so they are pinned here.
+assert_eq(_rg_f32_round_clamp_u8(qnan), 0, "NaN rounds to 0");
+assert_eq(_rg_f32_round_clamp_u8(0x7F800000), 255, "+inf to 255");
+assert_eq(_rg_f32_round_clamp_u8(0xFF800000), 0, "-inf to 0");
+assert_eq(_rg_f32_round_clamp_u8(f32_from(300.0)), 255, "above the range to 255");
+assert_eq(_rg_f32_round_clamp_u8(f32_from(-10.0)), 0, "below it to 0");
+assert_eq(_rg_f32_round_clamp_u8(f32_from(254.5)), 255, "254.5 up to 255");
+assert_eq(_rg_f32_round_clamp_u8(f32_from(254.25)), 254, "254.25 down to 254");
+assert_eq(_rg_f32_round_clamp_u8(f32_from(0.5)), 1, "0.5 up to 1");
+assert_eq(_rg_f32_round_clamp_u8(f32_from(0.25)), 0, "and 0.25 down to 0");
+
 var na = mkpx(PF_RGBA8, 200, 100, 50, 255);
 var nb = mkpx(PF_RGBA8, 10, 20, 30, 255);
 var nd = dissolve(na, nb, qnan, err);

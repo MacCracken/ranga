@@ -23,7 +23,7 @@ Decisions about ranga — what we chose, the context, and the consequences we ac
 - [002 — f32 transcendentals follow correct rounding, not the oracle host's libm](002-f32-transcendentals-follow-correct-rounding-not-glibc.md)
 - [003 — The separable blurs keep an f32 intermediate and round once](003-blur-keeps-an-f32-intermediate-and-rounds-once.md)
 - [004 — `bilateral` rounds its weighted mean](004-bilateral-rounds-its-weighted-mean.md)
-- [005 — GPU compute runs only on the native AMD backend](005-gpu-compute-runs-only-on-native-amd.md)
+- [005 — GPU compute runs only on backends that compile ranga's kernels](005-gpu-compute-runs-only-on-native-amd.md) (native AMD, and native NVIDIA since 2.5.0)
 - [006 — bytevec is `rg_bv_*`, and xorshift64 is private](006-bytevec-is-rg-bv-and-xorshift-is-private.md)
 - [007 — `.cube` domains are honoured, and Resolve's INPUT_RANGE is read](007-cube-domain-is-honoured.md)
 - [008 — serde is JSON in serde_json's form, with correctly rounded numbers](008-serde-codecs-are-json-in-serde-json-form.md)

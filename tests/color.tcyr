@@ -192,7 +192,6 @@ assert_eq(approx(delta_e_cie76(l1, l2), delta_e_cie76(l2, l1), 0.00001), 1, "del
 cie_lab_free(l1); cie_lab_free(l2); cie_lab_free(l3); cie_lab_free(l4);
 cie_lab_free(labfromsrgb); cie_lab_free(labblack); cie_lab_free(labwhite);
 cie_xyz_free(d65);
-srgba_free(white);
 
 # ================================================================
 # HSL
@@ -258,6 +257,7 @@ assert_eq(srgba_b(cyan_rgb), 255, "cyan b == 255 (doctest)");
 var cmyk_white = srgba_to_cmyk(white);
 assert_eq(approx(f32_to(cmyk_k(cmyk_white)), 0, 0.01), 1, "white has k == 0 (doctest)");
 assert_eq(approx(f32_to(cmyk_c(cmyk_white)), 0, 0.01), 1, "white has c == 0");
+srgba_free(white);
 
 # Pure black takes the guarded branch — inv_k would divide by zero.
 var black_srgb = srgba_new(0, 0, 0, 255);

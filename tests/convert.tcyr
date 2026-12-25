@@ -10,6 +10,11 @@ include "src/convert.cyr"
 
 alloc_init();
 
+# Every new block is filled with 0xA5 from here on. The operations below write into
+# buffers that are not zeroed (rg_bv_uninit), and memory fresh from the kernel reads
+# as zero, so without this a skipped pixel would pass.
+fl_poison_enable();
+
 var err = fl_alloc(8);
 
 fn mk(w, h, f) { return pixel_buffer_zeroed(w, h, f, err); }
@@ -419,6 +424,9 @@ pixel_buffer_free(yw2020); pixel_buffer_free(yw709); pixel_buffer_free(yk); pixe
 pixel_buffer_free(k44); pixel_buffer_free(w44);
 
 fl_free(yrow); fl_free(src4); fl_free(err);
+
+test_group("memory");
+assert_eq(fl_poison_violations(), 0, "no write past a block or after its free");
 
 var exit_code = assert_summary();
 if (exit_code > 0) { exit_code = 1; }

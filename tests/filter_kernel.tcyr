@@ -9,6 +9,11 @@ include "src/filter_kernel.cyr"
 
 alloc_init();
 
+# Every new block is filled with 0xA5 from here on. The operations below write into
+# buffers that are not zeroed (rg_bv_uninit), and memory fresh from the kernel reads
+# as zero, so without this a skipped pixel would pass.
+fl_poison_enable();
+
 var err = fl_alloc(8);
 
 fn f32c(x) { return f32_from(x); }
@@ -699,6 +704,9 @@ lut3d_free(lsrc);
 assert_eq(lut3d_get(lcl, 2, 2, 2, 2), f32_from(f64_from((2 + 2 * 3 + 2 * 9) * 3 + 2)),
   "and outlives the source");
 lut3d_free(lcl);
+
+test_group("memory");
+assert_eq(fl_poison_violations(), 0, "no write past a block or after its free");
 
 var exit_code = assert_summary();
 if (exit_code > 0) { exit_code = 1; }

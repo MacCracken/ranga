@@ -1,7 +1,22 @@
 # mabda 4.4.0 compiles ranga's SPIR-V on NVIDIA (N9): lift ADR 005's guard, and the test-side changes
 
-**Status:** 🔴 **OPEN**, the follow-up to ranga's own request, which mabda has resolved:
+**Status:** 🟢 **CLOSED** in ranga 2.5.0 (2026-12-24), with `[deps.mabda]` at 4.5.4. The follow-up to
+ranga's own request, which mabda has resolved:
 `mabda/docs/development/issues/archived/2026-11-02-n9-spirv-to-sass-compiler-request.md`.
+1. The table builders in `tests/gpu_spirv.tcyr` take four arguments.
+2. `gpu_context_supports_compute` returns 1 for native NVIDIA too, and ADR 005 has an amendment.
+3. `tests/gpu_nvidia.tcyr` expects every operation to run, with the AMD suites' pixels.
+4. The four GPU suites open an AMD context, else an NVIDIA one (`gpu_hw_open` in
+   `tests/gpu_hw.cyr`). `gpu_nvidia.tcyr` opens NVIDIA only, so a host with both cards tests both.
+5. The bilinear row is flipped and its pixels are checked, and `gpu_resize` runs the kernel for
+   `SF_BILINEAR` and, as Rust did, for `SF_BICUBIC`.
+6. The low-priority item too: the entry point lists GlobalInvocationId only, and the modules still say
+   SPIR-V 1.3. All twelve pass `spirv-val --target-env vulkan1.1`, where all twelve failed before. The
+   shorter modules compile to the same GFX9 and SM75 code, byte for byte, as the ones mabda vendors.
+
+All twelve kernels match mabda's goldens on the Cezanne, through ranga's public API
+(`tests/gpu_goldens.cyr`), and all twelve compile for SM75 on every host (`tests/gpu_kernels.tcyr`).
+ranga 2.5.0's own binaries have not been run on `chew`: `docs/development/state.md` gives the commands.
 **Filed:** 2026-11-16, from mabda's N9.6 (the done-when of its SPIR-V → SASS compiler). mabda's
 CHANGELOG `[4.4.0]` has sections N9.1–N9.6, and its roadmap's v4.4.0 "The consumer check" lists this
 issue's items.
@@ -22,7 +37,7 @@ ranga's mabda pin moves to 4.4.0, on every backend. The rest unblocks a feature:
 **Affects:** ranga 2.4.0 against mabda 4.4.0. That release is **not tagged yet**: the work is
 uncommitted in mabda's tree. Everything below was measured against that tree's `dist/mabda.cyr`.
 
-## Summary
+## Summary (as filed)
 
 mabda N9 compiles SPIR-V to SM75 SASS in-tree, so `gpu_shader_module_create_spirv` on a native NVIDIA
 context now does what it does on AMD. mabda checked ranga's kernels and suites against that tree

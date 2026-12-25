@@ -1,4 +1,4 @@
-# gpu_buffer.cyr -- GPU-side pixel buffers over mabda 4.0.9
+# gpu_buffer.cyr -- GPU-side pixel buffers over mabda (pinned in cyrius.cyml)
 # Ported from rust-old/src/gpu/buffer.rs. Private prefix: _gb_
 #
 # A GpuBuffer is a storage buffer holding one image's pixel bytes, plus the
@@ -61,7 +61,11 @@ fn gpu_buffer_upload(ctx, pb, err_out) {
     }
 
     var b = fl_alloc(_GB_SIZE);
-    if (b == 0) { store64(err_out, RG_GPU_ERR_BUFFER_OP); return 0; }
+    if (b == 0) {
+        gpu_buffer_release(mctx, handle);
+        store64(err_out, RG_GPU_ERR_BUFFER_OP);
+        return 0;
+    }
     store64(b, handle);
     store64(b + 8, size);
     store64(b + 16, pixel_buffer_width(pb));

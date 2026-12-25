@@ -44,6 +44,11 @@
 > **Updated for 2.3.3.** No status changes. GPU compute is refused on every backend but
 > native AMD ([ADR 005](../adr/005-gpu-compute-runs-only-on-native-amd.md)), and the
 > GPU table's statuses describe the AMD backend.
+>
+> **Updated for 2.5.0.** No status changes, but `gpu_resize` runs all three filters now,
+> native NVIDIA computes as native AMD does (ADR 005's amendment), and the GPU leaks and
+> misreported failures listed under the GPU table are closed. The GPU table's statuses
+> describe both native backends.
 
 ## How each item is classified
 
@@ -105,12 +110,13 @@ convention, so the two totals are not comparable line for line.
    first and parses the second, using identity curves. Both now match Rust. Grid
    size 1, which Rust handles, is accepted since 2.2.0.
 4. **The GPU "wgpu fallback" never runs.** ranga carries all 21 WGSL sources but
-   dispatches none of them, and mabda 4.2.0's context-aware wgpu dispatch is a stub
-   (see [architecture note 001](../architecture/001-mabda-native-gpu-constraints.md)).
-   So on wgpu every `gpu_*` operation fails. On native backends:
-   - 11 of the 14 operations run;
+   dispatches none of them, so on wgpu every `gpu_*` operation fails. mabda's wgpu
+   dispatch was a stub when this was written and works since 4.3.1 (see
+   [architecture note 001](../architecture/001-mabda-native-gpu-constraints.md)); using
+   it is ranga's open decision (roadmap 2.5.x). On native backends:
+   - 11 of the 14 operations run, bilinear and bicubic `gpu_resize` included since 2.5.0;
    - `gpu_blend`, `gpu_noise_gaussian` and `gpu_gaussian_blur` are stubs on every
-     backend, and so is bilinear/bicubic `gpu_resize`;
+     backend;
    - `GpuChain` (13 items) is not ported at all, although `hwaccel.cyr`'s cost model
      assumes it.
 5. **The serde surface is 14 types (resolved in 2.4.0, ADR 008).** The old audit said
@@ -259,7 +265,7 @@ That is counted as PARITY.
   `spec_visible_min/max_nm()`. Since 2.4.0 `spectral.cyr` also provides the Rust names:
   `VISIBLE_MIN_NM` and `VISIBLE_MAX_NM` as values, and `CIE_1931_2DEG()` (a function,
   because prakash builds the table on first use) with `CIE_1931_2DEG_LEN`.
-- ai-hwaccel 2.5.6 picks the first of equal-ranked devices, where Rust's `max_by_key`
+- ai-hwaccel (checked at 2.6.0) picks the first of equal-ranked devices, where Rust's `max_by_key`
   picks the last, and counts shared RAM once. So `hw_probe` can disagree with Rust on
   multi-GPU or unified-memory machines. This is upstream behaviour.
 
@@ -270,22 +276,29 @@ That is counted as PARITY.
 | `GpuChain` + 12 methods | — | MISSING ×13 | Not ported, and missing from the CHANGELOG's "not ported" list. |
 | `GpuContext::new_with_hwaccel` | — | MISSING | There is no gpu+hwaccel bundle profile. |
 | `gpu_blend`, `gpu_noise_gaussian`, `gpu_gaussian_blur` | gpu_pipeline.cyr | PARTIAL ×3 | Stubs on every backend. Blur returns UNSUPPORTED even for radius 0, where Rust returns a clone. |
-| `gpu_resize` | :449 | PARTIAL | Nearest only. A 0 dimension returns null + FORMAT; Rust returns Ok(0×0). |
+| `gpu_resize` | gpu_pipeline.cyr | PARTIAL | A 0 dimension returns null + FORMAT; Rust returns Ok(0×0). Bilinear and bicubic were refused until 2.5.0; both run Rust's bilinear shader now. It takes its reciprocals from the CPU and rounds half up: in an f32 model of both shaders, 217 of 14,024 random bytes differ, each by 1. |
 | `adapter_name`, `device`, `queue`, `get_or_create_pipeline_1buf/_3buf` | gpu_context.cyr | PARTIAL ×5 | Pinned stub, or wgpu-only. The pipeline builders have no caller. |
 | `gpu_fade`, `gpu_dissolve` | :314, :351 | SUSPECT | Packing rounds half UP (`floor(x+0.5)`), where WGSL `round` rounds half to even. fade(0.5) of 1/5/9/13 gives 1/3/5/7 against 0/2/4/6. |
 | `gpu_flip_horizontal`, `gpu_flip_vertical`, `gpu_crop` | :388, :394, :410 | SUSPECT | 1D dispatch is capped at 65,535 groups, so 4096² fails with BUFFER_OP; Rust's 2D dispatch works. A degenerate crop returns 0×h, not 0×0. |
 | `GpuError` Display | `gpu_error_message` | SUSPECT | FORMAT and UNSUPPORTED both render "no error". |
 
 **Also found:**
-- **Since 2.3.3, all fourteen operations are refused on every backend but native AMD**
-  ([ADR 005](../adr/005-gpu-compute-runs-only-on-native-amd.md)). Rust ran them on any
-  adapter wgpu found. mabda 4.2.0's NVIDIA backend executed ranga's SPIR-V as SASS
-  and faulted the channel. The statuses in this table describe the AMD backend.
-  `gpu_context_supports_compute` is a ranga addition with no Rust counterpart.
+- **All fourteen operations are refused on every backend but native AMD and native
+  NVIDIA** ([ADR 005](../adr/005-gpu-compute-runs-only-on-native-amd.md); AMD alone from
+  2.3.3 to 2.4.0, because mabda 4.2.0's NVIDIA backend executed ranga's SPIR-V as machine
+  code). Rust ran them on any adapter wgpu found. The statuses in this table describe the
+  two native backends. `gpu_context_supports_compute` is a ranga addition with no Rust
+  counterpart.
 - Guards run in a different order from Rust: buffers are read before the null checks.
 - `err_out` is set inconsistently on dimension mismatch.
-- The cache vecs are never freed.
-- `gpu_buffer_upload` leaks the GPU handle if a later allocation fails.
+- **Fixed in 2.5.0:**
+  - the context's two cache vecs were never freed;
+  - `gpu_buffer_upload` leaked the GPU handle if a later allocation failed;
+  - a context that could not be wrapped for lack of memory stayed open;
+  - an allocation that failed while a kernel was being built could give mabda a wrong
+    module;
+  - a compiled kernel that mabda had no memory to place came back as UNSUPPORTED;
+  - an empty `gpu_crop` with no memory for its header returned null and no error.
 
 ## Verification parity (tests, benchmarks, fuzz, examples)
 
@@ -296,23 +309,23 @@ That is counted as PARITY.
 | 161 doctests (118 runnable, 110 with asserts, 42 `no_run`, 1 `ignore`) | ~85 covered, 16 partial, 10 missing (of the 110) |
 | Property tests (31, proptest) | **All 31 since 2.3.0** (`properties.tcyr`): an edge grid plus 4,096 seeded random inputs each. |
 | Photoshop golden vectors (7 modes on one fixed pixel pair) | **Pinned since 2.3.0,** within Rust's ±2. |
-| 134 benchmarks (108 CPU, 26 GPU) | **All 134:** the 108 CPU benchmarks since 2.3.0 (`ranga.bcyr`, `spectral.bcyr`) and the 26 GPU ones since 2.3.1 (`gpu.bcyr`, run on the AMD dev host), under Rust's names and on its workloads. Five GPU benchmarks print `MISSING` until their operations are ported (2.5.x). |
+| 134 benchmarks (108 CPU, 26 GPU) | **All 134:** the 108 CPU benchmarks since 2.3.0 (`ranga.bcyr`, `spectral.bcyr`) and the 26 GPU ones since 2.3.1 (`gpu.bcyr`, run on the AMD dev host), under Rust's names and on its workloads. Four GPU benchmarks print `MISSING` until their operations are ported (2.5.x; five until 2.5.0). |
 | 8 fuzz targets | **All 8 since 2.3.0** (`fuzz/`), with invariants, run by CI under `--poison`. |
-| Oracle outputs (no Rust counterpart) | **Captured since 2.3.0:** `oracle_golden.tcyr` checks 52 exact groups (53 until `bilateral` left the exact set in 2.3.2) (~2.1M values) against Rust 1.0.1's digests. |
+| Oracle outputs (no Rust counterpart) | **Captured since 2.3.0:** `oracle_golden.tcyr` checks 55 exact groups (53 at 2.3.0; `bilateral` left the exact set in 2.3.2, and three serde groups joined in 2.4.0) (~2.1M values) against Rust 1.0.1's digests. |
 | 11 examples | **0.** `docs/examples/` is empty, and the guides are Rust-era. |
 
 Further detail on test coverage:
-- **GPU coverage depends on the host.** 163 GPU assertions (23 + 49 + 83 + 8 across
-  the four AMD-gated suites) run only when an AMD context opens. Since 2.3.0 a host
+- **GPU coverage depends on the host.** 208 GPU assertions (23 + 50 + 127 + 8 across
+  the four gated suites) run only when an AMD or NVIDIA context opens. Since 2.3.0 a host
   without one prints `SKIPPED: N hardware assertions` per suite, and the checks that
-  need no context (stubs, guards, null context, workgroup arithmetic) run
-  everywhere. Assertion totals in `state.md` are **AMD-host** counts.
-  - **NVIDIA has its own gated suite since 2.3.3.** `gpu_nvidia.tcyr` has 53
-    assertions, and it passes on a GTX 1660 SUPER (`chew`). It checks:
-    - the context and a buffer round trip;
-    - that all eleven native operations are refused (ADR 005);
-    - that no shader module was created.
-  - Compute on NVIDIA waits on mabda's SPIR-V→SASS compiler (N9).
+  need no context (stubs, guards, null context, workgroup arithmetic, and since 2.5.0
+  mabda's compile of all twelve kernels for both cards) run everywhere. Assertion totals
+  in `state.md` are **AMD-host** counts.
+  - **NVIDIA has its own gated suite since 2.3.3.** `gpu_nvidia.tcyr` has 84 hardware
+    assertions: the context, a buffer round trip, every native operation with the AMD
+    suites' pixels, and mabda's goldens on a whole image. Up to 2.4.0 it had 53 and
+    pinned the refusals of ADR 005; those passed on a GTX 1660 SUPER (`chew`). The new
+    rows have not been run there.
 - **Some tests pin behaviour that contradicts Rust,** with no ADR:
   - the error strings;
   - bilateral's error codes;

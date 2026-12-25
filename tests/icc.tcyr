@@ -393,7 +393,7 @@ assert_eq(approx(tone_curve_apply(p3tc, 0.5), 0.2140, 0.005), 1,
 # ~0.00175 rather than ~0.001548 — a 13% error that a loose epsilon hides.
 assert_eq(approx(tone_curve_apply(p3tc, 0.02), 0.0015480, 0.00005), 1,
   "below d the linear branch is used, and the break point is d itself");
-icc_profile_free(p3prof); rg_bv_free(p3bv); fl_free(p3); fl_free(p3len);
+icc_profile_free(p3prof); rg_bv_free(p3bv); fl_free(p3len);
 
 # --- para type 1: (aX + b)^g, zero below -b/a ---
 # a = 1, b = -0.5, g = 1 gives a ramp that is clamped to 0 below X = 0.5.
@@ -447,6 +447,7 @@ icc_profile_free(p2prof); rg_bv_free(p2bv); fl_free(p2); fl_free(p2len);
 var p4 = fl_alloc(40);
 var pc = 0;
 while (pc < 40) { store8(p4 + pc, load8(p3 + pc)); pc = pc + 1; }
+fl_free(p3);
 _icc_write_sig(p4, 0, _icc_sig_para());
 store8(p4 + 8, 0); store8(p4 + 9, 4);
 _icc_write_s15fixed16(p4, 12, 2.4);
@@ -667,11 +668,14 @@ rg_bv_free(bigbv);
 # The tag-table bound must report INVALID_FORMAT from the pre-check, not PARSE
 # from the per-entry check inside the tag-table loop. The two guards overlap,
 # and the outer one exists to fail before allocating count * 40 bytes.
-_icc_write_u32_be(bd3, 128, 100);
-var bd3r = icc_profile_from_bytes(bd3, plen, err);
-assert_eq(bd3r, 0, "the overrunning tag table is still rejected");
+# Through the internal parse, which keeps the two codes apart, and on a copy of its
+# own: up to 2.4.0 this wrote into a copy that was already freed.
+var bad9 = rg_bv_clone(pbv);
+_icc_write_u32_be(rg_bv_data(bad9), 128, 100);
+assert_eq(_icc_profile_parse(rg_bv_data(bad9), plen, err), 0, "the overrunning tag table is still rejected");
 assert_eq(load64(err), RG_ERR_INVALID_FORMAT,
   "the tag-table overrun is caught by the pre-check, before allocating");
+rg_bv_free(bad9);
 
 # ================================================================
 # IccLutProfile — the A2B0 / 3D-LUT form
@@ -830,7 +834,6 @@ icc_lut_profile_apply(m2p, 0.5, 0, 0.25, lx, ly, lz);
 assert_eq(approx(load64(lx), 0.25000381, 0.000001), 1, "red is weighted by fr");
 assert_eq(approx(load64(lz), 0.03125048, 0.000001), 1, "and blue by fb, which is a different fraction");
 
-icc_lut_profile_free(m2p);
 rg_bv_free(m2bv);
 
 # --- mft2 with ZERO input-table entries ---
@@ -1020,9 +1023,8 @@ rg_bv_free(lbad);
 
 fl_free(lx); fl_free(ly); fl_free(lz); fl_free(llen);
 
-icc_profile_free(prof);
 rg_bv_free(pbv);
-fl_free(xyz); fl_free(lenp); fl_free(err);
+fl_free(xyz); fl_free(lenp);
 
 # ================================================================
 # Record surface: ToneCurve, IccProfile, IccLutProfile (2.4.0)
@@ -1296,6 +1298,11 @@ icc_lut_profile_free(m2c);
 icc_lut_profile_free(clc);
 icc_lut_profile_free(clp);
 icc_lut_profile_free(ilp);
+
+# Used by several groups above, so they go last.
+icc_lut_profile_free(m2p);
+icc_profile_free(prof);
+fl_free(err);
 
 var exit_code = assert_summary();
 if (exit_code > 0) { exit_code = 1; }

@@ -82,7 +82,9 @@ fn _gk_param_f32(s, k, w) {
 #must_use
 fn _gk_prologue(s) {
     var k = fl_calloc(_GK_CTX + 8);
-    if (k == 0) { return 0; }
+    # The builder is still empty here. Left unmarked, spv_finish would hand it back
+    # as a module: a header with nothing behind it.
+    if (k == 0) { _sv_fail(s); return 0; }
 
     var voidt = spv_type_void(s);
     var fnt = spv_type_fn(s, voidt);
@@ -103,13 +105,13 @@ fn _gk_prologue(s) {
     store64(k + 48, params_u);
     store64(k + 104, params_f);
 
+    # The interface names the one Input variable and not the storage buffers:
+    # SPIR-V 1.3 allows only Input and Output variables there, and spirv-val
+    # rejects a module that lists more.
     var entry = spv_id(s);
-    var iface[32];
+    var iface[8];
     store64(&iface, gid);
-    store64(&iface + 8, pixels);
-    store64(&iface + 16, params_u);
-    store64(&iface + 24, params_f);
-    spv_preamble(s, "main", GK_WORKGROUP, 1, 1, entry, &iface, 4);
+    spv_preamble(s, "main", GK_WORKGROUP, 1, 1, entry, &iface, 1);
     spv_fn_begin(s, entry, voidt, fnt);
 
     var v3 = spv_type_vec(s, u32t, 3);
@@ -128,8 +130,8 @@ fn _gk_prologue(s) {
     #
     # The comparison is `count > idx`, not `idx < count`. When this was written,
     # ULessThan looked absent from mabda's binop map, so the operands were swapped.
-    # It is mapped at mabda 4.2.0 (docs/architecture/001). The swap is
-    # correctness-neutral and is retired in roadmap 2.5.x.
+    # It is mapped since mabda 4.1.0 (docs/architecture/001). The swap is
+    # correctness-neutral and is due to go in roadmap 2.5.x.
     var count = _gk_param_u32(s, k, 0);
     var inb = spv_binop(s, SPIRV_OP_UGREATERTHAN, boolt, count, idx);
     var lwork = spv_id(s);
@@ -167,7 +169,7 @@ fn _gk_prologue(s) {
 # together and store.
 #
 # ⚠ `round` is emitted as `floor(x + 0.5)`, because mabda's lowerer has no
-# GLSL.std.450 Round. At 4.2.0 it handles Sqrt, Floor, FAbs, FMin, FMax, FMA,
+# GLSL.std.450 Round. At 4.5.4 it handles Sqrt, Floor, FAbs, FMin, FMax, FMA,
 # FClamp and Ldexp (docs/architecture/001). floor(x + 0.5) rounds an exact half
 # UP. The Rust line ran this through WGSL `round`, which rounds half to EVEN, so
 # fade and dissolve differ by one count at exact halves (roadmap 2.5.x).
@@ -356,7 +358,7 @@ fn _gk_cpy_param_f32(s, k, w) {
 #must_use
 fn _gk_copy_begin(s, two_d) {
     var k = fl_calloc(_GK_CPY);
-    if (k == 0) { return 0; }
+    if (k == 0) { _sv_fail(s); return 0; }   # see _gk_prologue
     var voidt = spv_type_void(s);
     var fnt = spv_type_fn(s, voidt);
     var u32t = spv_type_int(s, 32, 0);
@@ -378,17 +380,14 @@ fn _gk_copy_begin(s, two_d) {
     store64(k + 48, pu);
     store64(k + 56, pf);
 
+    # Only the Input variable belongs in the interface (see _gk_prologue).
     var entry = spv_id(s);
-    var iface[40];
+    var iface[8];
     store64(&iface, gid);
-    store64(&iface + 8, inp);
-    store64(&iface + 16, outp);
-    store64(&iface + 24, pu);
-    store64(&iface + 32, pf);
     var wx = GK_WORKGROUP;
     var wy = 1;
     if (two_d == 1) { wx = GK_WORKGROUP_2D; wy = GK_WORKGROUP_2D; }
-    spv_preamble(s, "main", wx, wy, 1, entry, &iface, 5);
+    spv_preamble(s, "main", wx, wy, 1, entry, &iface, 1);
     spv_fn_begin(s, entry, voidt, fnt);
 
     var v3 = spv_type_vec(s, u32t, 3);
@@ -416,9 +415,9 @@ fn _gk_guard_open(s, k, bound, value) {
 # Open a guard on TWO conditions at once, without nesting and without OpSelect.
 #
 # ⚠ NEITHER OF THE OBVIOUS ROUTES WORKED on mabda 4.0.x, measured directly
-# against the compiler. At 4.2.0, nesting is still rejected
-# (GISEL_ERR_NESTED_SELECTION), but OpSelect lowers when its condition is an
-# integer compare in the preceding instruction (docs/architecture/001):
+# against the compiler. Since 4.4.0 both do: ifs nest eight deep, and OpSelect
+# takes any integer compare as its condition (docs/architecture/001). The trick
+# below stays until the workarounds are retired (roadmap 2.5.x). On 4.0.x:
 #   * a selection nested inside a selection makes
 #     `gpu_shader_module_create_spirv` return 0, while two SEQUENTIAL selections
 #     compile fine;
@@ -557,7 +556,7 @@ fn gk_wipe(s) {
     var wipe_x = spv_unop(s, SPIRV_OP_CONVERT_F_TO_S, u32t, wf);
     # The store happens when idx is in range AND x >= wipe_x. The second is
     # written `x + 1 > wipe_x`. ULessThan looked absent from mabda's map when this
-    # was written. It is mapped at 4.2.0 (docs/architecture/001).
+    # was written. It is mapped since 4.1.0 (docs/architecture/001).
     var xp1 = spv_binop(s, SPIRV_OP_IADD, u32t, x, spv_const(s, u32t, 1));
     var lm = _gk_guard_open2(s, k, count, idx, xp1, wipe_x);
     _gk_copy_word(s, k, idx, idx);
@@ -664,11 +663,10 @@ fn gk_flip_vertical(s) {
 # ⚠ DELIBERATELY UNNORMALISED, unlike the per-pixel kernels. Interpolation is
 # linear, so lerping in 0..255 and packing directly gives the same answer as
 # lerping in 0..1 and re-scaling, while dropping one multiply per channel on the
-# way in and one on the way out. That matters here because the native shader
-# compiler has a HARD CAP of 256 ids and 256 selected instructions
-# (NATIVE_SHADER_CAP_IDS, CMP_ISEL_CAP), and bilinear with four texels is the
-# first kernel big enough to run into it. It also removes two roundings from
-# every channel.
+# way in and one on the way out. That matters here because mabda takes at most
+# 256 SPIR-V ids in a module (NATIVE_SHADER_CAP_IDS), and bilinear with four
+# texels is the biggest kernel, at 201. It also removes two roundings from every
+# channel.
 fn _gk_unpack4(s, k, word, out4) {
     var u32t = load64(k);
     var f32t = load64(k + 24);
@@ -786,19 +784,16 @@ fn gk_resize_nearest(s) {
 #
 # ⚠ THREE WGSL CONSTRUCTS HAVE NO DIRECT FORM HERE.
 #
-# 1. **`OpFDiv` did not compile before mabda 4.1.0**, which now lowers it
-#    correctly rounded (docs/architecture/001; host-side reciprocals retire in
-#    roadmap 2.5.x). Isolated by bisection at the time: a kernel doing
-#    nothing but one float division returns 0 from
-#    `gpu_shader_module_create_spirv`, while the same kernel with four texel
-#    loads, twelve lerps and a full unpack/pack round trip compiles fine.
-#    Integer UDiv is unaffected — `resize_nearest` uses it. So both reciprocals
-#    are computed on the HOST and passed in as params, and the shader multiplies.
+# 1. **`OpFDiv` did not compile before mabda 4.1.0**, which lowers it correctly
+#    rounded (docs/architecture/001; the host-side reciprocals are due to go in
+#    roadmap 2.5.x). Integer UDiv is unaffected — `resize_nearest` uses it. So
+#    both reciprocals are computed on the HOST (`_gp_geom`) and passed in as
+#    params, and the shader multiplies.
 #    params[5] = 1/max(dst_width - 1, 1), params[6] = 1/max(dst_height - 1, 1).
 #
 # 2. That also disposes of the WGSL's value-producing branch
 #    (`if dst_width > 1u { sx = ... } else { sx = 0.0; }`), which would have
-#    needed OpPhi or a function-local variable — OpPhi being rejected outright.
+#    needed OpPhi, rejected outright before 4.1.0, or a function-local variable.
 #    The host takes the max, and when dst_width is 1 the bounds guard has
 #    already forced gx to 0, so the numerator is 0 and the product is exactly
 #    the 0.0 the else-branch wanted.
@@ -851,14 +846,10 @@ fn gk_resize_bilinear(s) {
     var r0 = spv_binop(s, SPIRV_OP_IMUL, u32t, y0, src_w);
     var r1 = spv_binop(s, SPIRV_OP_IMUL, u32t, y1, src_w);
 
-    # ⚠ THE FOUR TEXELS ARE HELD PACKED, AND UNPACKED ONE CHANNEL AT A TIME.
-    # Unpacking all four up front leaves sixteen floats plus four addresses live
-    # across the whole interpolation, and mabda's GFX9 register allocator gives
-    # up: `gpu_shader_module_create_spirv` returns 0 even though the module is
-    # only 201 ids, well under the 256 cap, and a SIX-texel kernel that reuses
-    # one address compiles at 204. It is liveness, not size. Holding the packed
-    # words and extracting per channel keeps roughly twelve values live instead
-    # of twenty.
+    # The four texels are held packed and unpacked one channel at a time, which
+    # keeps roughly twelve values live instead of twenty. Until mabda 4.4.0 this
+    # module did not compile either way: its 201 ids plus the temporaries of the
+    # lowering passed a 256-id limit that is 1024 since then.
     var pu2 = spv_type_ptr(s, SPIRV_SC_STORAGE_BUFFER, u32t);
     var z0 = spv_const(s, load64(k + 8), 0);
     var w00 = spv_load(s, u32t, spv_access_chain2(s, pu2, load64(k + 32), z0,

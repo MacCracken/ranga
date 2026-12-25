@@ -1,0 +1,55 @@
+# hisab_names.tcyr — ranga and hisab in one program
+#
+# Cyrius has one flat namespace, and up to hisab 3.5.0 the two libraries both
+# exported srgb_to_linear, linear_to_srgb, premultiply_alpha and
+# unpremultiply_alpha with different meanings. The alpha pair stopped the build.
+# The sRGB pair had the same arity, so whichever library came last won with only
+# a warning, and ranga's colours were computed by hisab's f64 functions:
+# srgba_to_lin_rgba(128).r came out 0xa. hisab 3.6.0 prefixed its four names.
+#
+# This includes both published bundles, hisab last, which is the order that did
+# the damage. It fails if any of the four collides again, from either side.
+#
+# [deps.hisab] is a test-scope dependency of this file alone (cyrius.cyml).
+
+include "dist/ranga.cyr"
+include "lib/hisab.cyr"
+
+alloc_init();
+var err = fl_alloc(8);
+
+# ================================================================
+test_group("ranga's functions with hisab present");
+
+# 0x3E5D0A8B is Rust ranga 1.0.1's srgb_to_linear(128), 0.21586052 in f32.
+var c = srgba_new(128, 128, 128, 255);
+var lin = srgba_to_lin_rgba(c);
+assert_eq(lin_rgba_r(lin), 0x3E5D0A8B, "srgba_to_lin_rgba(128) is ranga's own");
+var back = lin_rgba_to_srgba(lin);
+assert_eq(srgba_r(back), 128, "and the round trip gives 128 again");
+assert_eq(srgb_to_linear(128), 0x3E5D0A8B, "srgb_to_linear takes a byte");
+assert_eq(linear_to_srgb(0x3E5D0A8B), 128, "and linear_to_srgb gives one");
+
+# (200, 100, 50) at alpha 128: ranga's premultiply works on a whole buffer.
+var pb = pixel_buffer_zeroed(1, 1, PF_RGBA8, err);
+store32(pixel_buffer_data(pb), 0x803264C8);
+assert_eq(premultiply_alpha(pb), RG_ERR_NONE, "premultiply_alpha takes a PixelBuffer");
+assert_eq(load32(pixel_buffer_data(pb)), 0x80193264, "and halves its colour");
+assert_eq(unpremultiply_alpha(pb), RG_ERR_NONE, "unpremultiply_alpha takes one too");
+# 100 * 255 / 128 = 199.2, 50 -> 99.6, 25 -> 49.8, cut to whole counts.
+assert_eq(load32(pixel_buffer_data(pb)), 0x803163C7, "and undoes it to within a count");
+pixel_buffer_free(pb);
+
+# ================================================================
+test_group("hisab's functions with ranga present");
+
+# hisab's take f64 in 0..1. sRGB 0.5 is linear 0.21404114...
+var hl = hisab_srgb_to_linear(0.5);
+assert_eq(f64_lt(f64_abs(f64_sub(hl, 0.21404114048223255)), 0.000000000001), 1,
+  "hisab_srgb_to_linear answers in f64");
+assert_eq(f64_lt(f64_abs(f64_sub(hisab_linear_to_srgb(hl), 0.5)), 0.000000000001), 1,
+  "and its inverse goes back");
+
+var exit_code = assert_summary();
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

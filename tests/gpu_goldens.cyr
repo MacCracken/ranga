@@ -1,0 +1,92 @@
+# gpu_goldens.cyr — the twelve kernels on whole images, through the public API.
+#
+# THE GOLDENS ARE NOT RANGA'S. mabda keeps ranga's kernels as compiler fixtures
+# and computes these hashes with its own SPIR-V interpreter, rounding every f32
+# step (scripts/gen-spirv-ranga-fixtures.py, tests/tcyr/spirv_ranga_kernels.cyr).
+# It checks both its compilers against them, on an AMD Cezanne and an NVIDIA
+# TU116. The images, the parameters and the hash here are the ones it uses, so a
+# mismatch means the wiring in gpu_pipeline.cyr, the kernel or the card is wrong.
+#
+# A 61x67 image is 4087 pixels: sixteen workgroups, the last one part full.
+# Include after gpu_pipeline.cyr. gpu_goldens() makes GPU_GOLDENS_N assertions.
+
+var GPU_GOLDENS_N = 24;
+var _GG_W = 61;
+var _GG_H = 67;
+
+# An RGBA8 image filled by xorshift32 from `seed`, one word a pixel.
+fn _gg_image(w, h, seed, perr) {
+    var b = pixel_buffer_zeroed(w, h, PF_RGBA8, perr);
+    if (b == 0) { return 0; }
+    var d = pixel_buffer_data(b);
+    var s = seed;
+    var i = 0;
+    while (i < w * h) {
+        s = s ^ ((s << 13) & 0xFFFFFFFF);
+        s = s ^ (s >> 17);
+        s = s ^ ((s << 5) & 0xFFFFFFFF);
+        store32(d + i * 4, s);
+        i = i + 1;
+    }
+    return b;
+}
+
+# FNV-1a 64 over the image's bytes. 0 for no image.
+fn _gg_hash(b) {
+    if (b == 0) { return 0; }
+    var d = pixel_buffer_data(b);
+    var n = pixel_buffer_len(b);
+    var h = 0xCBF29CE484222325;
+    var i = 0;
+    while (i < n) { h = (h ^ load8(d + i)) * 0x100000001B3; i = i + 1; }
+    return h;
+}
+
+# An in-place operation: it succeeded, and `b` hashes to `want`. Frees `b`.
+fn _gg_inplace(rc, b, want, name) {
+    assert_eq(rc, RG_ERR_NONE, name);
+    assert_eq(_gg_hash(b), want, "  and matches mabda's golden");
+    pixel_buffer_free(b);
+    return 0;
+}
+
+# An operation that returns a new image. Frees it.
+fn _gg_new(b, want, name) {
+    assert_eq(b != 0, 1, name);
+    assert_eq(_gg_hash(b), want, "  and matches mabda's golden");
+    if (b != 0) { pixel_buffer_free(b); }
+    return 0;
+}
+
+fn gpu_goldens(ctx, err, perr) {
+    var src_seed = 0x2545F491;
+    var dst_seed = 0x9E3779B9;
+    var src = _gg_image(_GG_W, _GG_H, src_seed, perr);
+
+    var b = _gg_image(_GG_W, _GG_H, src_seed, perr);
+    _gg_inplace(gpu_invert(ctx, b, err), b, 0x8821BAB3CE0F3EE6, "invert on 61x67");
+    b = _gg_image(_GG_W, _GG_H, src_seed, perr);
+    _gg_inplace(gpu_grayscale(ctx, b, err), b, 0x6BFEAD07ADD34D08, "grayscale on 61x67");
+    b = _gg_image(_GG_W, _GG_H, src_seed, perr);
+    _gg_inplace(gpu_fade(ctx, b, 0.37, err), b, 0x32F9589CFC0E3B3C, "fade by 0.37 on 61x67");
+    b = _gg_image(_GG_W, _GG_H, src_seed, perr);
+    _gg_inplace(gpu_brightness_contrast(ctx, b, 0.1, 1.25, err), b, 0x7E9E2F700895F5E0,
+      "brightness 0.1 and contrast 1.25 on 61x67");
+    b = _gg_image(_GG_W, _GG_H, src_seed, perr);
+    _gg_inplace(gpu_saturation(ctx, b, 1.7, err), b, 0x6898836BA8E33568, "saturation 1.7 on 61x67");
+    b = _gg_image(_GG_W, _GG_H, dst_seed, perr);
+    _gg_inplace(gpu_dissolve(ctx, src, b, 0.42, err), b, 0xE57C3BC3D58FDE4B, "dissolve by 0.42 on 61x67");
+    b = _gg_image(_GG_W, _GG_H, dst_seed, perr);
+    _gg_inplace(gpu_wipe(ctx, src, b, 0.6, err), b, 0x378C8C39D17B3990, "wipe at 0.6 on 61x67");
+
+    # A 40x30 window at (7, 11): right 47, bottom 41.
+    _gg_new(gpu_crop(ctx, src, 7, 11, 47, 41, err), 0xC4426C084A4788E4, "crop 61x67 to 40x30");
+    _gg_new(gpu_flip_horizontal(ctx, src, err), 0xE30F85777B0EEEE3, "flip_horizontal on 61x67");
+    _gg_new(gpu_flip_vertical(ctx, src, err), 0xC6822743E1B55E77, "flip_vertical on 61x67");
+    _gg_new(gpu_resize(ctx, src, 97, 53, SF_NEAREST, err), 0x31B4E84C06DAC4CE,
+      "resize 61x67 to 97x53, nearest");
+    _gg_new(gpu_resize(ctx, src, 97, 53, SF_BILINEAR, err), 0x784D2538B784A2E0,
+      "resize 61x67 to 97x53, bilinear");
+    pixel_buffer_free(src);
+    return 0;
+}

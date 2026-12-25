@@ -1,10 +1,10 @@
-# gpu.tcyr — GPU context and buffers over mabda 4.0.9
+# gpu.tcyr — GPU context and buffers over mabda
 # Ported from rust-old/src/gpu/context.rs and buffer.rs #[cfg(test)].
 #
 # ⚠ HARDWARE-GATED, NOT HARDWARE-DEPENDENT. Everything that can be checked
 # without a GPU runs unconditionally; the upload/download tests run only if a
 # context actually opens, and report as skipped otherwise. A machine with no
-# AMD GPU must still see this suite pass — the Rust suite had the same problem
+# such GPU must still see this suite pass — the Rust suite had the same problem
 # and solved it by asserting nothing at all, which is not a solution.
 
 include "src/error.cyr"
@@ -73,19 +73,153 @@ assert_eq(gpu_buffer_free(0, 0), RG_ERR_NONE, "freeing a null buffer is a no-op"
 # ADR 005: compute is an allowlist, and a null context is not on it.
 assert_eq(gpu_context_supports_compute(0), 0, "a null context does not support compute");
 
+# The rest of the allowlist, on stand-in contexts that hold nothing but a backend
+# of the kind asked for. No GPU is needed to pin which kinds are let through.
+fn supports_kind(kind) {
+    var be = backend_new();
+    backend_set_kind(be, kind);
+    var mc = fl_calloc(GPU_CONTEXT_SIZE);
+    store64(mc + 32, be);
+    # owns = 0: there is no mabda context behind it for gpu_context_free to release.
+    var t, v = gpu_ok(mc);
+    var c = _gc_wrap(t, v, 0, err);
+    if (c == 0) { fl_free(mc); return 0 - 1; }
+    var yes = gpu_context_supports_compute(c);
+    gpu_context_free(c);
+    fl_free(mc);
+    return yes;
+}
+assert_eq(supports_kind(BACKEND_KIND_AMD), 1, "native AMD supports compute");
+assert_eq(supports_kind(BACKEND_KIND_NVIDIA), 1, "and so does native NVIDIA");
+assert_eq(supports_kind(BACKEND_KIND_WGPU), 0, "wgpu does not");
+assert_eq(supports_kind(BACKEND_KIND_INTEL), 0, "nor does the reserved Intel kind");
+assert_eq(supports_kind(BACKEND_KIND_NULL), 0, "nor a context with no backend kind");
+
+# A context gives its two caches back. They used to come from alloc(), which
+# frees nothing, so every context left both behind.
+fn wrap_and_free(mc, owns) {
+    var t, v = gpu_ok(mc);
+    var c = _gc_wrap(t, v, owns, err);
+    if (c == 0) { return 0; }
+    gpu_context_free(c);
+    return 1;
+}
+# This stand-in is owned, and its backend counts the releases it is asked for.
+var released = 0;
+fn count_release(mc) { released = released + 1; return 0; }
+var stand_in = fl_calloc(GPU_CONTEXT_SIZE);
+var stand_be = backend_new();
+backend_set_kind(stand_be, BACKEND_KIND_AMD);
+backend_set_slot(stand_be, BACKEND_SLOT_CTX_RELEASE, &count_release);
+store64(stand_in + 32, stand_be);
+wrap_and_free(stand_in, 1);
+# fl_live_count sees only blocks allocated in poison mode, so it is on from here
+# to the end of the memory checks.
+fl_poison_enable();
+var bump0 = alloc_used();
+var live0 = fl_live_count();
+var made = 0;
+while (made < 50) { made = made + wrap_and_free(stand_in, 1); }
+assert_eq(alloc_used() - bump0, 0, "fifty contexts leave nothing on the bump heap");
+assert_eq(fl_live_count() - live0, 0, "and no block of the free list");
+
+# Out of memory while wrapping, the caller gets DEVICE_REQUEST and no context,
+# whichever of the five allocations was refused, and the mabda context it was
+# given to own is released.
+var wrong = 0;
+fn wrap_refused(owns, only) {
+    var wf = 0;
+    while (wf < 5) {
+        store64(err, RG_GPU_ERR_NONE);
+        gpu_refuse_alloc(wf, only);
+        var got = wrap_and_free(stand_in, owns);
+        fl_fail_after(0 - 1);
+        if (got != 0) { wrong = wrong + 1; }
+        if (load64(err) != RG_GPU_ERR_DEVICE_REQUEST) { wrong = wrong + 1; }
+        wf = wf + 1;
+    }
+    return 0;
+}
+released = 0;
+wrap_refused(1, 0);
+assert_eq(wrong, 0, "a context that cannot be allocated is reported, at each of its five allocations");
+assert_eq(released, 5, "and its mabda context is released each time, once");
+wrap_refused(1, 1);
+assert_eq(wrong, 0, "and so when only that one allocation is refused");
+assert_eq(released, 10, "with one release each time again");
+wrap_refused(0, 0);
+assert_eq(wrong, 0, "a borrowed one is reported the same way");
+assert_eq(released, 10, "but never released: it is the caller's");
+assert_eq(fl_live_count() - live0, 0, "and none of the fifteen left a block behind");
+assert_eq(wrap_and_free(stand_in, 1), 1, "with memory again the context is made");
+assert_eq(released, 11, "and an owned one is released when it is freed");
+
+# An upload that cannot allocate its record gives the GPU buffer back. The
+# stand-in's buffer calls only count.
+var gpu_bufs = 0;
+fn stand_create(mc, size, usage) { gpu_bufs = gpu_bufs + 1; return mc; }
+fn stand_write(mc, b, off, p, n) { return 0; }
+fn stand_release(mc, b) { gpu_bufs = gpu_bufs - 1; return 0; }
+backend_set_slot(stand_be, BACKEND_SLOT_BUFFER_CREATE, &stand_create);
+backend_set_slot(stand_be, BACKEND_SLOT_BUFFER_WRITE, &stand_write);
+backend_set_slot(stand_be, BACKEND_SLOT_BUFFER_RELEASE, &stand_release);
+var st, sv = gpu_ok(stand_in);
+var sctx = _gc_wrap(st, sv, 0, err);
+var tiny = pixel_buffer_zeroed(2, 1, PF_RGBA8, perr);
+live0 = fl_live_count();
+fl_fail_after(0);
+var nogb = gpu_buffer_upload(sctx, tiny, err);
+fl_fail_after(0 - 1);
+assert_eq(nogb, 0, "an upload with no memory for its record fails");
+assert_eq(load64(err), RG_GPU_ERR_BUFFER_OP, "with BUFFER_OP");
+assert_eq(gpu_bufs, 0, "and leaves no GPU buffer behind");
+var okgb = gpu_buffer_upload(sctx, tiny, err);
+assert_eq(okgb != 0, 1, "with memory it succeeds");
+assert_eq(gpu_bufs, 1, "holding one GPU buffer");
+gpu_buffer_free(sctx, okgb);
+assert_eq(gpu_bufs, 0, "which the free gives back");
+assert_eq(fl_live_count() - live0, 0, "with its record");
+pixel_buffer_free(tiny);
+gpu_context_free(sctx);
+
+# A pipeline cache that cannot take another entry says so and keeps what it has.
+# It starts with room for sixteen; the seventeenth needs the record and a larger
+# table, and the table is what is refused.
+var pc = _gc_cache_new();
+var pn = 0;
+var put_ok = 0;
+while (pn < 16) {
+    if (_gc_cache_put(pc, "p", 0) == RG_ERR_NONE) { put_ok = put_ok + 1; }
+    pn = pn + 1;
+}
+assert_eq(put_ok, 16, "sixteen entries fit without growing");
+live0 = fl_live_count();
+fl_fail_after(1);
+var put_rc = _gc_cache_put(pc, "q", 0);
+fl_fail_after(0 - 1);
+assert_eq(put_rc, RG_ERR_ALLOCATION, "a seventeenth with no memory to grow is refused");
+assert_eq(vec_len(pc), 16, "the cache still holds the sixteen");
+assert_eq(fl_live_count() - live0, 0, "and the refused entry is given back");
+assert_eq(_gc_cache_put(pc, "q", 0), RG_ERR_NONE, "with memory it is taken");
+assert_eq(vec_len(pc), 17, "as the seventeenth");
+_gc_cache_free(pc);
+fl_poison_disable();
+assert_eq(fl_poison_violations(), 0, "no memory check wrote past its block or freed it twice");
+fl_free(stand_in);
+
 # ================================================================
 test_group("gpu hardware");
 
-# The native AMD path needs no C launcher, which is why the tests use it. The
+# The native paths need no C launcher, which is why the tests use them. The
 # wgpu path would require this binary to be compiled in `object;` mode and
 # entered from a launcher that builds a wgpu function table — a structure a
 # test suite cannot impose.
 # HW_N: the assertions below that need a GPU context (tests/gpu_hw.cyr).
 var HW_N = 23;
-var ctx = gpu_context_new_amd(err);
+var ctx = gpu_hw_open(err);
 
 if (ctx == 0) {
-    # No AMD GPU here. Record why, and assert the failure was reported properly
+    # No GPU here. Record why, and assert the failure was reported properly
     # rather than silently swallowed — that much IS testable without hardware.
     assert_eq(load64(err) < 0, 1, "with no GPU, context creation reports an error code");
     gpu_hw_skipped(HW_N);
@@ -93,8 +227,12 @@ if (ctx == 0) {
 
 if (ctx != 0) {
     var hw_from = _assert_total;
-    assert_eq(streq(gpu_context_backend_name(ctx), "native-amd"), 1,
-      "the native AMD backend reports itself as native-amd");
+    # Whichever card opened, the name must be the one for its kind.
+    var kind = backend_kind(gpu_ctx_backend(gpu_context_mabda(ctx)));
+    var expect = "native-amd";
+    if (kind == BACKEND_KIND_NVIDIA) { expect = "native-nvidia"; }
+    assert_eq(streq(gpu_context_backend_name(ctx), expect), 1,
+      "the backend reports itself as native-amd or native-nvidia, whichever it is");
     # ⚠ This is the assertion that catches an unwrapped Result. Every mabda
     # context constructor returns a TAGGED RESULT, and dereferencing it as a
     # context does not fault — it returns plausible garbage, and the backend
@@ -103,9 +241,9 @@ if (ctx != 0) {
     assert_eq(streq(gpu_context_backend_name(ctx), "unknown"), 0,
       "a backend of 'unknown' means the context Result was never unwrapped");
     assert_eq(gpu_context_mabda(ctx) != 0, 1, "the unwrapped mabda context is non-null");
-    # ADR 005: native AMD is the one backend that compiles ranga's SPIR-V. If
-    # this fails, every gpu_* operation below returns UNSUPPORTED.
-    assert_eq(gpu_context_supports_compute(ctx), 1, "the native AMD backend supports compute");
+    # ADR 005: both native backends compile ranga's SPIR-V. If this fails, every
+    # gpu_* operation returns UNSUPPORTED.
+    assert_eq(gpu_context_supports_compute(ctx), 1, "the native backend supports compute");
 
     # ⚠ adapter_name is a STUB, and this pins that rather than hiding it. Rust
     # returned the real adapter string; mabda exposes no live adapter query, so

@@ -16,7 +16,7 @@
 # them is ALREADY callable once this profile is built. Re-declaring them here
 # would be a name collision, not a re-export.
 #
-# ⚠ Three have different names in the Cyrius prakash (checked at 2.15.2):
+# ⚠ Three have different names in the Cyrius prakash (checked at 2.16.0):
 #   CIE_1931_2DEG  -> cie_1931_table()        (a function, not a const)
 #   VISIBLE_MIN_NM -> spec_visible_min_nm()
 #   VISIBLE_MAX_NM -> spec_visible_max_nm()
@@ -47,21 +47,16 @@
 # propagate into dist/ranga-spectral.cyr — a consumer of that bundle declares
 # prakash in its own manifest, which is what keeps the dep opt-in downstream.
 #
-# ⚠ hisab is deliberately NOT included. Including it produced three DUPLICATE
-# FUNCTION warnings — `linear_to_srgb`, `premultiply_alpha`,
-# `unpremultiply_alpha` — and Cyrius resolves duplicates as LAST DEFINITION
-# WINS, so hisab's four-argument `premultiply_alpha(r, g, b, a)` silently
-# replaced ranga's one-argument `premultiply_alpha(buf)` from composite.cyr.
-# Every existing call site would have passed a PixelBuffer to a function
-# expecting four doubles, with no diagnostic beyond a warning in the bundle log.
+# hisab is not included, because nothing here needs it. prakash's only hisab
+# calls (the 2D-FFT entry points, through `num_fft`) have been in a separate
+# `prakash-fft` bundle since 2.15.2.
 #
-# Since prakash 2.15.2 nothing here needs it. prakash's only hisab calls (the
-# 2D-FFT entry points, through `num_fft`) moved to a separate `prakash-fft`
-# bundle, and `dist/prakash.cyr` no longer names `num_fft` at all. Up to 2.15.1
-# it did, so `cyrius distlib` reported `num_fft` undefined in
-# ranga-spectral.cyr. A consumer that wants prakash's FFT surface takes
-# `prakash-fft` and hisab itself, and must then rename around the collision.
-# That is its problem to solve, not one ranga silently inflicts on everyone.
+# ⚠ A program that holds both ranga and hisab, for prakash-fft or for anything
+# else, needs hisab 3.6.0 or newer. Up to 3.5.0 hisab also exported
+# `srgb_to_linear`, `linear_to_srgb`, `premultiply_alpha` and
+# `unpremultiply_alpha`, with other meanings: the alpha pair stopped the build and
+# the sRGB pair silently replaced ranga's. 3.6.0 gave its four a `hisab_` prefix.
+# tests/hisab_names.tcyr holds both libraries in one program.
 include "lib/prakash.cyr"
 
 # ── Rust's names for prakash's three renamed re-exports ────────

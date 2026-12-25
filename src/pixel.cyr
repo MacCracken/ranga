@@ -32,12 +32,8 @@ var PF_YUV420P = 3;
 var PF_NV12    = 4;
 var PF_RGBAF32 = 5;
 
-# Display impl (Rust's `impl Display`, not serde). Through 6.5.29
-# #derive(Serialize) on an enum compiled clean and emitted no codec at all. At
-# the 6.7.18 pin it works, and `<Name>_to_json` writes the variant name ("Dark"),
-# which is serde's own wire form for a unit variant. Rust derives serde on 14
-# ranga types and the port has no codec for any of them yet. That decision is
-# tracked in docs/development/roadmap.md (2.4.x).
+# Display impl (Rust's `impl Display`, not serde). The serde form, which writes the
+# variant name instead ("Rgba8"), is `pixel_format_to_json` in src/serde.cyr.
 #must_use
 fn pixel_format_name(f) {
     if (f == PF_RGBA8) { return "RGBA8"; }

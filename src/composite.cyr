@@ -47,13 +47,20 @@
 # One typed-parameter wrapper per operator. Nesting these is safe because every
 # argument position is itself a typed parameter, so the operand always carries
 # the type even though the inner call result does not.
+#
+# `#inline` because they run per channel: as calls they were most of the cost of
+# the transitions and gradients. An inlined body keeps its parameters' types.
 #must_use
+#inline
 fn _rg_f32_add(a: f32, b: f32) { return a + b; }
 #must_use
+#inline
 fn _rg_f32_sub(a: f32, b: f32) { return a - b; }
 #must_use
+#inline
 fn _rg_f32_mul(a: f32, b: f32) { return a * b; }
 #must_use
+#inline
 fn _rg_f32_div(a: f32, b: f32) { return a / b; }
 #must_use
 fn _rg_f32_lt(a: f32, b: f32) { if (a < b) { return 1; } return 0; }
@@ -62,18 +69,22 @@ fn _rg_f32_lt(a: f32, b: f32) { if (a < b) { return 1; } return 0; }
 # Rust's exact association order. Widening to f64 would round once instead of
 # three times and move byte values at the .5 boundaries.
 #must_use
+#inline
 fn _rg_f32_lerp(s: f32, e: f32, t: f32) { return s + t * (e - s); }
 
 # `a * inv_t + b * t` — dissolve's cross-fade kernel.
 #must_use
+#inline
 fn _rg_f32_mix(a: f32, b: f32, t: f32, inv_t: f32) { return a * inv_t + b * t; }
 
 # `cx * dx + cy * dy` — the gradient-direction projection.
 #must_use
+#inline
 fn _rg_f32_proj(cx: f32, cy: f32, dx: f32, dy: f32) { return cx * dx + cy * dy; }
 
 # `a * a + b * b` — squared distance, before the radial gradient's sqrt.
 #must_use
+#inline
 fn _rg_f32_len2(a: f32, b: f32) { return a * a + b * b; }
 
 var _RG_F32_ZERO = f32_from(0);
@@ -94,6 +105,7 @@ var _RG_F32_DEG2RAD = 0x3C8EFA35;   # 0.017453292f
 # (IEEE maxNum); before that they ordered NaN as a large finite value.
 # Neither lets a NaN through.
 #must_use
+#inline
 fn _rg_f32_is_nan(v) {
     if ((v & 0x7FFFFFFF) > 0x7F800000) { return 1; }
     return 0;
@@ -114,17 +126,16 @@ fn _rg_f32_clamp01(v) {
 # by up to one level. NaN returns 0 because Rust's float-to-int cast saturates,
 # and a NaN saturates to zero rather than to the range end.
 #must_use
-fn _rg_f32_round_clamp_u8(v) {
-    var s = _rg_f32_add(v, _RG_F32_HALF);
-    if (_rg_f32_is_nan(s) == 1) { return 0; }
-    return f64_to(f32_to(ganita_f32_clamp(s, _RG_F32_ZERO, _RG_F32_255)));
-}
+#inline
+fn _rg_f32_round_clamp_u8(v) { return _rg_f32_sat_u8(_rg_f32_add(v, _RG_F32_HALF)); }
 
 # u8 channel / integer coordinate -> f32 bit pattern. Exact in both directions:
 # every value below 2^24 is representable in single precision.
 #must_use
+#inline
 fn _rg_u8_to_f32(v) { return f32_from(f64_from(v & 255)); }
 #must_use
+#inline
 fn _rg_i_to_f32(v) { return f32_from(f64_from(v)); }
 
 # ── div255 ────────
@@ -138,6 +149,7 @@ fn _rg_i_to_f32(v) { return f32_from(f64_from(v)); }
 #
 # `>>` is fine here rather than a division: every argument is non-negative.
 #must_use
+#inline
 fn _div255(val) {
     var tmp = val + 128;
     return (tmp + (tmp >> 8)) >> 8;
@@ -481,7 +493,7 @@ fn gradient_linear(buf, start, end) {
 # ours, for a NaN or infinite angle, where the projections and the range are
 # NaN and no gradient is meaningful. It used to matter for HUGE finite angles
 # too, when f64_cos's x87 backing returned its argument for |x| >= 2^63. The
-# toolchain now reduces every finite argument, so under 6.7.18 the 1e20 and 1e25
+# toolchain now reduces every finite argument, so since 6.7.18 the 1e20 and 1e25
 # degree gradients match Rust byte for byte (2.0.3, at 6.6.9, differed at 1e25).
 fn gradient_linear_angled(buf, start, end, angle_deg) {
     var rc = _validate_rgba8(buf);

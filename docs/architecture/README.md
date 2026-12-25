@@ -6,4 +6,4 @@ Not decisions (those live in [`../adr/`](../adr/)) and not guides (those live in
 
 ## Items
 
-- [001 — What mabda's native GPU path accepts](001-mabda-native-gpu-constraints.md): backends, entry points, error spaces, and the SPIR-V the native lowerer takes (as of mabda 4.2.0).
+- [001 — What mabda's native GPU path accepts](001-mabda-native-gpu-constraints.md): backends, entry points, error spaces, and the SPIR-V the native lowerer takes (as of mabda 4.5.4).

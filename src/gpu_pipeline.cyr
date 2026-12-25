@@ -13,25 +13,19 @@
 #
 # ⚠ THREE OF THE FOURTEEN HAVE NO KERNEL, and they return RG_GPU_ERR_UNSUPPORTED
 # rather than pretending: `gpu_blend`, `gpu_noise_gaussian` and
-# `gpu_gaussian_blur`. Bilinear `gpu_resize` is unsupported too. This is current
-# as of mabda 4.2.0 (docs/architecture/001-mabda-native-gpu-constraints.md):
+# `gpu_gaussian_blur`. This is current as of mabda 4.5.4
+# (docs/architecture/001-mabda-native-gpu-constraints.md):
 #   * noise needs log/sin/cos, which the native lowerer still lacks;
 #   * blur needs a loop. mabda 4.1.0 lowers OpLoopMerge/OpPhi, but
 #     gpu_spirv.cyr has no loop helpers yet;
-#   * bilinear's valid module exceeds the 256-id cap (reason -25), which is not
-#     register pressure as first thought;
 #   * blend (12 modes) has never been written as a kernel.
-# The WGSL for all four is in gpu_shaders.cyr, but NOTHING dispatches WGSL:
-# mabda's context-level wgpu dispatch is a stub, so there is no working wgpu path.
-# All of this is tracked in docs/development/roadmap.md (2.5.x). The original
-# filing is archived as resolved in mabda's
-# docs/development/issues/archived/2026-08-19-native-spirv-compile-limits.md.
+# The WGSL for all three is in gpu_shaders.cyr, but nothing in ranga dispatches
+# WGSL. mabda's wgpu dispatch works since 4.3.1; whether ranga uses it is still
+# open. All of this is tracked in docs/development/roadmap.md (2.5.x).
 #
-# ⚠ ONLY THE NATIVE AMD BACKEND RUNS ANY OF THEM. On an NVIDIA or wgpu context
-# every operation returns RG_GPU_ERR_UNSUPPORTED before a shader module is
-# created or a buffer uploaded (`gpu_context_supports_compute`, ADR 005). mabda
-# 4.2.0's NVIDIA backend runs SASS, not SPIR-V, and executed ranga's SPIR-V as
-# machine code until 2.3.3 put the guard in.
+# ⚠ THE NATIVE AMD AND NVIDIA BACKENDS RUN THEM. On a wgpu context every operation
+# returns RG_GPU_ERR_UNSUPPORTED before a shader module is created or a buffer
+# uploaded (`gpu_context_supports_compute`, ADR 005).
 
 # Every per-pixel kernel declares @workgroup_size(256).
 var _GP_WG = 256;
@@ -52,6 +46,7 @@ var GP_K_CROP       = 8;
 var GP_K_FLIP_H     = 9;
 var GP_K_FLIP_V     = 10;
 var GP_K_RESIZE_N   = 11;
+var GP_K_RESIZE_B   = 12;
 
 # ── Shader module cache ────────
 #
@@ -61,15 +56,13 @@ var GP_K_RESIZE_N   = 11;
 # gpu_shader_module_create_spirv, freed with gpu_shader_module_release.
 #
 # ⚠ PER-CONTEXT, NOT PROCESS-GLOBAL, and the distinction is load-bearing.
-# `_native_shader_compile_spirv` stages the compiled GFX9 ISA in a GTT buffer
-# object created on THAT context's DRM fd, at a VA carved from that context's
-# texture region. `_native_dispatch_compiled` reads the handle and VA straight
-# out of the module and submits them with whatever context it is handed,
-# checking only that they are non-null. So a process-global cache lets a second
-# context dispatch the first one's modules against a different fd — and after
-# the first context is freed, against a closed one. Rust kept its caches on
-# GpuContext for the same reason; this is a flat (selector, module) vec living
-# in the context and released with it.
+# mabda stages the compiled machine code in a buffer object created on THAT
+# context's DRM fd, at a VA carved from that context's own range, and the
+# dispatch submits that handle and VA with whatever context it is handed. So a
+# process-global cache lets a second context dispatch the first one's modules
+# against a different fd — and after the first context is freed, against a closed
+# one. Rust kept its caches on GpuContext for the same reason; this is a flat
+# (selector, module) vec living in the context and released with it.
 
 # Build the SPIR-V for one selector. Returns 0 for an unknown selector.
 #must_use
@@ -85,24 +78,37 @@ fn _gp_build_kernel(s, kind) {
     if (kind == GP_K_FLIP_H)     { gk_flip_horizontal(s); return 1; }
     if (kind == GP_K_FLIP_V)     { gk_flip_vertical(s); return 1; }
     if (kind == GP_K_RESIZE_N)   { gk_resize_nearest(s); return 1; }
+    if (kind == GP_K_RESIZE_B)   { gk_resize_bilinear(s); return 1; }
     return 0;
+}
+
+# The code for a whole module that mabda refused, by mabda's reason for it. A
+# kernel that does not compile is UNSUPPORTED, and asking again is no use. One that
+# compiled and then found no address space, GPU memory or record to go in is a
+# failed attempt, like one that ranga itself had no memory for.
+#must_use
+fn _gp_refusal(reason) {
+    if (reason == SHMOD_ERR_VA_ALLOC) { return RG_GPU_ERR_BUFFER_OP; }
+    if (reason == SHMOD_ERR_BO_CREATE) { return RG_GPU_ERR_BUFFER_OP; }
+    if (reason == SHMOD_ERR_VA_MAP) { return RG_GPU_ERR_BUFFER_OP; }
+    if (reason == SHMOD_ERR_OOM) { return RG_GPU_ERR_BUFFER_OP; }
+    return RG_GPU_ERR_UNSUPPORTED;
 }
 
 # Compiled shader module for `kind`, built on first use.
 #
 # Rust cached compiled PIPELINES here; the native path has no pipeline object,
-# so the cache holds the compiled GFX9 module instead. Same purpose: a kernel is
-# emitted and lowered once per process, not once per frame.
+# so the cache holds the compiled module (GFX9 or SM75) instead. Same purpose: a
+# kernel is emitted and lowered once per context, not once per frame.
 #must_use
 fn _gp_kernel(ctx, kind, err_out) {
     if (ctx == 0) { store64(err_out, RG_GPU_ERR_NO_ADAPTER); return 0; }
-    # ⚠ THE NVIDIA GUARD (ADR 005), and it must stay ahead of the shader-module
-    # create below. On mabda 4.2.0's NVIDIA backend that create does not refuse
-    # SPIR-V: it uploads the words as SASS, the dispatch runs them as machine
-    # code, and nouveau kills the channel. Every operation reaches the GPU
-    # through this function, and it runs before any buffer is uploaded, so one
-    # check here means nothing ranga emits reaches a backend that cannot compile
-    # it.
+    # ⚠ THE BACKEND GUARD (ADR 005), and it must stay ahead of the shader-module
+    # create below. mabda 4.2.0's NVIDIA backend did not refuse SPIR-V there: it
+    # uploaded the words as machine code, and nouveau killed the channel. Every
+    # operation reaches the GPU through this function, and it runs before any
+    # buffer is uploaded, so one check here means nothing ranga emits reaches a
+    # backend that is not known to compile it.
     if (gpu_context_supports_compute(ctx) == 0) {
         store64(err_out, RG_GPU_ERR_UNSUPPORTED);
         return 0;
@@ -134,14 +140,19 @@ fn _gp_kernel(ctx, kind, err_out) {
     var shmod = gpu_shader_module_create_spirv(gpu_context_mabda(ctx), spv, n);
     fl_free(spv);
     if (shmod == 0) {
-        # The module was valid SPIR-V — spv_finish would have returned 0
-        # otherwise — so this is mabda declining to lower it, not an emitter
-        # fault. See the register-pressure note in the module header.
-        store64(err_out, RG_GPU_ERR_UNSUPPORTED);
+        # spv_finish produced a whole module, so the refusal is mabda's, and
+        # gpu_last_shader_error() has its reason, negated.
+        store64(err_out, _gp_refusal(0 - gpu_last_shader_error()));
         return 0;
     }
-    vec_push(cache, kind);
-    vec_push(cache, shmod);
+    # Room for the pair first, so the cache never holds half of one.
+    if (vec_reserve_a(fl_allocator(), cache, 2) != 0) {
+        gpu_shader_module_release(gpu_context_mabda(ctx), shmod);
+        store64(err_out, RG_GPU_ERR_BUFFER_OP);
+        return 0;
+    }
+    vec_push_a(fl_allocator(), cache, kind);
+    vec_push_a(fl_allocator(), cache, shmod);
     store64(err_out, RG_GPU_ERR_NONE);
     return shmod;
 }
@@ -457,34 +468,51 @@ fn gpu_crop(ctx, buf, left, top, right, bottom, err_out) {
         if (ze == 0) { store64(err_out, RG_GPU_ERR_BUFFER_OP); return 0; }
         var empty = pixel_buffer_zeroed(dw, dh, PF_RGBA8, ze);
         fl_free(ze);
+        if (empty == 0) { store64(err_out, RG_GPU_ERR_BUFFER_OP); return 0; }
         store64(err_out, RG_GPU_ERR_NONE);
         return empty;
     }
     return _gp_geom(ctx, buf, GP_K_CROP, dw, dh, l, t, err_out);
 }
 
-# Nearest-neighbour resize into a new buffer.
+# Resize into a new buffer.
 #
-# ⚠ `SF_BILINEAR` and `SF_BICUBIC` return RG_GPU_ERR_UNSUPPORTED. The bilinear
-# SPIR-V is valid but exceeds mabda's 256-id cap (reason -25). Rust ran bicubic
-# through the bilinear shader. Both have full CPU implementations in
-# transform.cyr. See docs/development/roadmap.md (2.5.x).
+# ⚠ `SF_BICUBIC` RUNS THE BILINEAR KERNEL, as Rust's gpu_resize did ("GPU
+# approximation" in its docs). The CPU `resize` in transform.cyr is the one that
+# does real bicubic. An unknown filter returns RG_GPU_ERR_UNSUPPORTED.
+#
+# Bilinear on the GPU is f32 and maps the corner pixels onto each other
+# (x * (src_w - 1) / (dst_w - 1)), as Rust's shader does.
 #must_use
 fn gpu_resize(ctx, buf, new_w, new_h, filter, err_out) {
     if (new_w <= 0 || new_h <= 0) { store64(err_out, RG_GPU_ERR_FORMAT); return 0; }
-    if (filter != SF_NEAREST) { store64(err_out, RG_GPU_ERR_UNSUPPORTED); return 0; }
-    return _gp_geom(ctx, buf, GP_K_RESIZE_N, new_w, new_h, 0, 0, err_out);
+    var kind = 0;
+    if (filter == SF_NEAREST) { kind = GP_K_RESIZE_N; }
+    if (filter == SF_BILINEAR || filter == SF_BICUBIC) { kind = GP_K_RESIZE_B; }
+    if (kind == 0) { store64(err_out, RG_GPU_ERR_UNSUPPORTED); return 0; }
+    return _gp_geom(ctx, buf, kind, new_w, new_h, 0, 0, err_out);
+}
+
+# 1 / max(n - 1, 1) as f32 bits: the bilinear kernel's scale for an axis of `n`
+# output pixels.
+#must_use
+fn _gp_inv_span(n) {
+    var d = n - 1;
+    if (d < 1) { d = 1; }
+    return f64_to_f32(f64_div(F64_ONE, f64_from(d))) & 0xFFFFFFFF;
 }
 
 # Shared body for the operations that WRITE A DIFFERENT SHAPE than they read:
-# crop, both flips, and nearest resize. The output buffer is allocated here and
+# crop, both flips, and the two resizes. The output buffer is allocated here and
 # returned to the caller.
 #
 # The params block is the union of what those kernels want:
 #   [count, a, b, c, d, e]
 # crop reads a=src_w b=dst_w c=dst_h d=src_x e=src_y
 # flips read a=width b=height
-# resize_nearest reads a=src_w b=src_h c=dst_w d=dst_h
+# both resizes read a=src_w b=src_h c=dst_w d=dst_h
+# resize_bilinear also reads words 5 and 6 as f32: 1/max(dst_w-1, 1) and
+# 1/max(dst_h-1, 1)
 #must_use
 fn _gp_geom(ctx, buf, kind, out_w, out_h, sx, sy, err_out) {
     if (_gp_require_rgba8(buf, err_out) == 0) { return 0; }
@@ -513,11 +541,15 @@ fn _gp_geom(ctx, buf, kind, out_w, out_h, sx, sy, err_out) {
         store32(p + 4, pixel_buffer_width(buf));
         store32(p + 8, pixel_buffer_height(buf));
     }
-    if (kind == GP_K_RESIZE_N) {
+    if (kind == GP_K_RESIZE_N || kind == GP_K_RESIZE_B) {
         store32(p + 4, pixel_buffer_width(buf));
         store32(p + 8, pixel_buffer_height(buf));
         store32(p + 12, out_w);
         store32(p + 16, out_h);
+    }
+    if (kind == GP_K_RESIZE_B) {
+        store32(p + 20, _gp_inv_span(out_w));
+        store32(p + 24, _gp_inv_span(out_h));
     }
     var rc = _gp_run_2buf(ctx, buf, out, kind, p, _gp_groups(n), err_out);
     fl_free(p);
@@ -527,11 +559,8 @@ fn _gp_geom(ctx, buf, kind, out_w, out_h, sx, sy, err_out) {
 
 # ── Not available on the native backend ────────
 #
-# These have WGSL in gpu_shaders.cyr, but nothing dispatches it (mabda's
-# context-level wgpu dispatch is a stub; roadmap 2.5.x). They return
-# RG_GPU_ERR_UNSUPPORTED rather than silently doing nothing —
-# which is what a missing kernel would otherwise produce, since mabda's dispatch
-# accepts a null shader module about as quietly as it accepts a bad one.
+# These have WGSL in gpu_shaders.cyr, but nothing in ranga dispatches it (roadmap
+# 2.5.x). They return RG_GPU_ERR_UNSUPPORTED rather than silently doing nothing.
 
 # 12 blend modes. No SPIR-V kernel has been written. The plan is one kernel per
 # mode, fixed at emit time, so each fits mabda's 256-id cap (roadmap 2.5.x).

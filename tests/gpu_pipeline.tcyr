@@ -4,8 +4,7 @@
 # This is the layer a consumer calls. Everything below it was already tested in
 # isolation; what is tested here is the WIRING — that the right kernel gets the
 # right params, that buffers come back into the caller's memory, and that the
-# four operations the native backend cannot run say so instead of quietly
-# doing nothing.
+# three operations with no kernel say so instead of quietly doing nothing.
 #
 # ⚠ Oracles are f32 throughout, as in gpu_kernels.tcyr. An f64 oracle agrees on
 # most inputs and diverges near rounding boundaries.
@@ -20,6 +19,7 @@ include "src/gpu_context.cyr"
 include "src/gpu_buffer.cyr"
 include "src/gpu_pipeline.cyr"
 include "tests/gpu_hw.cyr"
+include "tests/gpu_goldens.cyr"
 
 alloc_init();
 
@@ -66,23 +66,181 @@ fn eq4(b, a0, a1, a2, a3, name) {
     return 0;
 }
 
+# Five consecutive output pixels at `r`.
+fn eq5(r, a0, a1, a2, a3, a4, name) {
+    var ok = 1;
+    if (load32(r + 0)  != a0) { ok = 0; }
+    if (load32(r + 4)  != a1) { ok = 0; }
+    if (load32(r + 8)  != a2) { ok = 0; }
+    if (load32(r + 12) != a3) { ok = 0; }
+    if (load32(r + 16) != a4) { ok = 0; }
+    assert_eq(ok, 1, name);
+    return 0;
+}
+
 # ================================================================
 test_group("gpu pipeline without hardware");
 
 # Everything here is decided before a context is touched, so it runs on every
 # host. Up to 2.3.0 it sat inside the hardware gate and was skipped with it.
 
-# ⚠ The four operations the native backend cannot run. These MUST report
-# UNSUPPORTED. A missing kernel that returned success would be the worst outcome
-# available: mabda accepts a null shader module about as quietly as a bad one,
-# so the consumer would get an unchanged buffer and no error — exactly the silent
-# no-op that cost a bisect earlier in this port. None of the four reads the
-# context, so a null one is enough.
+# ⚠ The three operations with no kernel. These MUST report UNSUPPORTED. A missing
+# kernel that returned success would be the worst outcome available: the consumer
+# would get an unchanged buffer and no error — exactly the silent no-op that cost
+# a bisect earlier in this port. None of the three reads the context, so a null
+# one is enough. A resize with a filter that does not exist is refused the same way.
 var nh = pixel_buffer_zeroed(4, 2, PF_RGBA8, perr);
-assert_eq(gpu_resize(0, nh, 8, 4, SF_BILINEAR, err), 0, "bilinear resize is refused");
+assert_eq(gpu_resize(0, nh, 8, 4, 99, err), 0, "a resize with an unknown filter is refused");
 assert_eq(load64(err), RG_GPU_ERR_UNSUPPORTED, "as UNSUPPORTED, not as a buffer error");
-assert_eq(gpu_resize(0, nh, 8, 4, SF_BICUBIC, err), 0, "bicubic resize is refused");
-assert_eq(load64(err), RG_GPU_ERR_UNSUPPORTED, "also UNSUPPORTED");
+# All three real filters get past that check and stop at the missing context.
+assert_eq(gpu_resize(0, nh, 8, 4, SF_NEAREST, err), 0, "a nearest resize needs a context");
+assert_eq(load64(err), RG_GPU_ERR_NO_ADAPTER, "and says so");
+assert_eq(gpu_resize(0, nh, 8, 4, SF_BILINEAR, err), 0, "and so does a bilinear one");
+assert_eq(load64(err), RG_GPU_ERR_NO_ADAPTER, "with the same code");
+assert_eq(gpu_resize(0, nh, 8, 4, SF_BICUBIC, err), 0, "and a bicubic one");
+assert_eq(load64(err), RG_GPU_ERR_NO_ADAPTER, "with the same code");
+# The bilinear kernel's per-axis scale, 1 / max(n - 1, 1) as f32 bits. An axis of
+# one output pixel has no step, and must not divide by zero.
+assert_eq(_gp_inv_span(1), 0x3F800000, "one output pixel scales by 1");
+assert_eq(_gp_inv_span(2), 0x3F800000, "and so do two");
+assert_eq(_gp_inv_span(5), 0x3E800000, "five scale by a quarter");
+assert_eq(_gp_inv_span(4), 0x3EAAAAAB, "and four by a third, rounded to f32");
+
+# The kernel cache under memory pressure, on a stand-in context whose backend only
+# counts the modules it is asked for and keeps the length of the last. With
+# `stand_refusal` set it refuses the module and gives that as mabda's reason. The
+# cache starts with room for eight kernels, so the ninth has to grow it.
+var mods = 0;
+var stand_len = 0;
+var stand_refusal = 0;
+fn stand_shader(mc, words, n, kind) {
+    stand_len = n;
+    if (stand_refusal != 0) { _gpu_set_last_shader_err(0 - stand_refusal); return 0; }
+    mods = mods + 1;
+    return mc;
+}
+fn stand_unshader(mc, m) { mods = mods - 1; return 0; }
+var kbe = backend_new();
+backend_set_kind(kbe, BACKEND_KIND_AMD);
+backend_set_slot(kbe, BACKEND_SLOT_SHADER_MODULE_CREATE, &stand_shader);
+backend_set_slot(kbe, BACKEND_SLOT_SHADER_MODULE_RELEASE, &stand_unshader);
+var kmc = fl_calloc(GPU_CONTEXT_SIZE);
+store64(kmc + 32, kbe);
+var kt, kv = gpu_ok(kmc);
+var kctx = _gc_wrap(kt, kv, 0, err);
+var kk = 1;
+var kbuilt = 0;
+while (kk <= 8) {
+    if (_gp_kernel(kctx, kk, err) != 0) { kbuilt = kbuilt + 1; }
+    kk = kk + 1;
+}
+assert_eq(kbuilt, 8, "eight kernels are built");
+var kcache = gpu_context_shader_cache(kctx);
+assert_eq(vec_len(kcache), 16, "and fill the cache's first table");
+assert_eq(mods, 8, "with one module each");
+fl_poison_enable();
+var klive = fl_live_count();
+var kf = 0;
+var kwrong = 0;
+var kdone = 0;
+while (kdone == 0 && kf < 500) {
+    fl_fail_after(kf);
+    kdone = _gp_kernel(kctx, 9, err);
+    fl_fail_after(0 - 1);
+    if (kdone == 0) {
+        if (load64(err) != RG_GPU_ERR_BUFFER_OP) { kwrong = kwrong + 1; }
+        if (vec_len(kcache) != 16) { kwrong = kwrong + 1; }
+        if (mods != 8) { kwrong = kwrong + 1; }
+        if (fl_live_count() != klive) { kwrong = kwrong + 1; }
+    }
+    kf = kf + 1;
+}
+assert_eq(kdone != 0, 1, "the ninth is built once every allocation is served");
+assert_eq(kf > 20, 1, "after more than twenty that were not");
+assert_eq(kwrong, 0,
+  "each reports BUFFER_OP, keeps the cache whole, releases its module and leaves no block behind");
+assert_eq(load64(err), RG_GPU_ERR_NONE, "the one that is built reports no error");
+assert_eq(vec_len(kcache), 18, "and is cached");
+assert_eq(_gp_kernel(kctx, 9, err), kdone, "so asking again returns the same module");
+assert_eq(mods, 9, "and makes no second one");
+assert_eq(fl_poison_violations(), 0, "and nothing was freed twice");
+fl_poison_disable();
+gpu_context_free(kctx);
+assert_eq(mods, 0, "freeing the context releases all nine modules");
+
+# Every kernel, with each allocation of its build refused in turn: the backend is
+# handed the whole module or nothing, and the caller is told the attempt failed.
+# A kernel that misses one refusal goes on to hand over a module with a part
+# missing, and that takes the round where only one allocation is refused.
+#
+# Returns how many refusals it took until kernel `kind` was built.
+var kpart = 0;
+var kother = 0;
+fn refused_kernel(kind, whole, only) {
+    var c = _gc_wrap(kt, kv, 0, err);
+    var built = 0;
+    var k = 0;
+    while (built == 0 && k < 500) {
+        stand_len = 0;
+        gpu_refuse_alloc(k, only);
+        built = _gp_kernel(c, kind, err);
+        fl_fail_after(0 - 1);
+        if (stand_len != 0 && stand_len != whole) { kpart = kpart + 1; }
+        if (built == 0) {
+            if (load64(err) != RG_GPU_ERR_BUFFER_OP) { kother = kother + 1; }
+            k = k + 1;
+        }
+    }
+    gpu_context_free(c);
+    return k;
+}
+fl_poison_enable();
+klive = fl_live_count();
+var kc2 = _gc_wrap(kt, kv, 0, err);
+var kfew = 0;
+var kuneven = 0;
+kk = GP_K_INVERT;
+while (kk <= GP_K_RESIZE_B) {
+    stand_len = 0;
+    if (_gp_kernel(kc2, kk, err) == 0) { kfew = kfew + 1; }
+    var kwhole = stand_len;
+    var kall = refused_kernel(kk, kwhole, 0);
+    var kone = refused_kernel(kk, kwhole, 1);
+    if (kall < 30 || kall == 500) { kfew = kfew + 1; }
+    if (kone != kall) { kuneven = kuneven + 1; }
+    kk = kk + 1;
+}
+assert_eq(kfew, 0, "each of the twelve kernels takes thirty allocations or more, and is built in the end");
+assert_eq(kuneven, 0, "refusing any single one of them is as good as refusing all that follow");
+assert_eq(kpart, 0, "no part of a module reaches the backend");
+assert_eq(kother, 0, "and every refusal is reported as BUFFER_OP");
+
+# A whole module can still be refused by mabda. A kernel it cannot lower is
+# UNSUPPORTED: asking again is no use. A kernel it compiled and could not place in
+# memory is a failed attempt, like one that ranga had no memory for.
+fn refused_as(reason) {
+    var c = _gc_wrap(kt, kv, 0, err);
+    stand_refusal = reason;
+    var m = _gp_kernel(c, GP_K_INVERT, err);
+    stand_refusal = 0;
+    var code = load64(err);
+    gpu_context_free(c);
+    if (m != 0) { return 0; }
+    return code;
+}
+assert_eq(refused_as(MIR_ERR_ID_OOR), RG_GPU_ERR_UNSUPPORTED, "a kernel past mabda's limits is UNSUPPORTED");
+assert_eq(refused_as(SHMOD_ERR_ISA_TOO_BIG), RG_GPU_ERR_UNSUPPORTED, "and so is one with too much code");
+assert_eq(refused_as(SHMOD_ERR_F64_GATE), RG_GPU_ERR_UNSUPPORTED, "or with a type mabda has turned off");
+assert_eq(refused_as(SHMOD_ERR_VA_ALLOC), RG_GPU_ERR_BUFFER_OP, "no address space is BUFFER_OP");
+assert_eq(refused_as(SHMOD_ERR_BO_CREATE), RG_GPU_ERR_BUFFER_OP, "and so is no GPU memory");
+assert_eq(refused_as(SHMOD_ERR_VA_MAP), RG_GPU_ERR_BUFFER_OP, "a mapping that failed");
+assert_eq(refused_as(SHMOD_ERR_OOM), RG_GPU_ERR_BUFFER_OP, "or no memory for mabda's record");
+gpu_context_free(kc2);
+assert_eq(mods, 0, "every module made on the way is released");
+assert_eq(fl_live_count() - klive, 0, "with every block of memory");
+assert_eq(fl_poison_violations(), 0, "and nothing freed twice");
+fl_poison_disable();
+fl_free(kmc);
 gpu_blend(0, nh, nh, 0, F64_ONE, err);
 assert_eq(load64(err), RG_GPU_ERR_UNSUPPORTED, "gpu_blend reports UNSUPPORTED on native");
 gpu_noise_gaussian(0, nh, 0.1, 42, err);
@@ -97,6 +255,24 @@ assert_eq(load64(err), RG_GPU_ERR_UNSUPPORTED, "and reports UNSUPPORTED");
 # must be able to tell "this backend cannot" from "this attempt failed".
 assert_eq(RG_GPU_ERR_UNSUPPORTED == RG_GPU_ERR_BUFFER_OP, 0,
   "UNSUPPORTED is distinguishable from BUFFER_OP");
+
+# An empty crop makes no GPU call. With no memory for its header it is an error,
+# not a null buffer beside "no error".
+var ecrop = gpu_crop(0, nh, 1, 1, 1, 1, err);
+assert_eq(ecrop != 0, 1, "an empty crop needs no context");
+assert_eq(load64(err), RG_GPU_ERR_NONE, "and is no error");
+pixel_buffer_free(ecrop);
+var ef = 0;
+var ewrong = 0;
+while (ef < 3) {
+    store64(err, RG_GPU_ERR_NONE);
+    fl_fail_after(ef);
+    if (gpu_crop(0, nh, 1, 1, 1, 1, err) != 0) { ewrong = ewrong + 1; }
+    fl_fail_after(0 - 1);
+    if (load64(err) != RG_GPU_ERR_BUFFER_OP) { ewrong = ewrong + 1; }
+    ef = ef + 1;
+}
+assert_eq(ewrong, 0, "refused any of its three allocations, it reports BUFFER_OP");
 
 # The geometry operations check the format before the context.
 var nyuv = pixel_buffer_zeroed(4, 2, PF_YUV420P, perr);
@@ -123,8 +299,8 @@ assert_eq(_gp_groups(300), 2, "300 pixels is two workgroups of 256");
 test_group("gpu pipeline");
 
 # HW_N: the assertions below that need a GPU context (tests/gpu_hw.cyr).
-var HW_N = 83;
-var ctx = gpu_context_new_amd(err);
+var HW_N = 127;
+var ctx = gpu_hw_open(err);
 if (ctx == 0) {
     assert_eq(load64(err) < 0, 1, "with no GPU, context creation reports an error");
     gpu_hw_skipped(HW_N);
@@ -311,6 +487,64 @@ if (ctx != 0) {
     assert_eq(load32(rr + 124), 8, "and the last output pixel is the last source pixel");
     pixel_buffer_free(rz);
 
+    # Bilinear: 3x2 up to 5x4. The twenty values are Rust's shader evaluated in
+    # f32: x steps by half a source pixel, y by a third, and the four corners are
+    # the source's own.
+    var tri = pixel_buffer_zeroed(3, 2, PF_RGBA8, perr);
+    var tr = pixel_buffer_data(tri);
+    store32(tr + 0, 0x1B591D75);
+    store32(tr + 4, 0x9DAA37E5);
+    store32(tr + 8, 0xB3DCA50A);
+    store32(tr + 12, 0xC15521B1);
+    store32(tr + 16, 0xA6EC39C1);
+    store32(tr + 20, 0x86F0CE2E);
+    var bz = got(gpu_resize(ctx, tri, 5, 4, SF_BILINEAR, err),
+      "gpu_resize with SF_BILINEAR returns a buffer");
+    assert_eq(load64(err), RG_GPU_ERR_NONE, "with no error");
+    assert_eq(pixel_buffer_width(bz), 5, "at the requested width");
+    assert_eq(pixel_buffer_height(bz), 4, "and height");
+    var br = pixel_buffer_data(bz);
+    eq5(br, 0x1B591D75, 0x5C822AAD, 0x9DAA37E5, 0xA8C36E78, 0xB3DCA50A, "row 0 is the first source row");
+    eq5(br + 20, 0x52581E89, 0x798C2BB1, 0xA0C038D9, 0xA2D17578, 0xA4E3B316, "row 1 is a third of the way down");
+    eq5(br + 40, 0x8A56209D, 0x96962CB5, 0xA3D638CD, 0x9CE07C78, 0x95E9C022, "row 2 is two thirds");
+    eq5(br + 60, 0xC15521B1, 0xB4A12DB9, 0xA6EC39C1, 0x96EE8478, 0x86F0CE2E, "and row 3 is the last source row");
+    # Rust ran bicubic through the bilinear shader, and so does this.
+    var cz = got(gpu_resize(ctx, tri, 5, 4, SF_BICUBIC, err),
+      "gpu_resize with SF_BICUBIC returns a buffer");
+    var cb = pixel_buffer_data(cz);
+    var same = 1;
+    di = 0;
+    while (di < 20) {
+        if (load32(cb + di * 4) != load32(br + di * 4)) { same = 0; }
+        di = di + 1;
+    }
+    assert_eq(same, 1, "the same one bilinear gives");
+    pixel_buffer_free(cz);
+    pixel_buffer_free(bz);
+    # One output column, then one output row: that axis has no step, and stays on
+    # the source's first column or row.
+    var one_w = got(gpu_resize(ctx, tri, 1, 3, SF_BILINEAR, err), "a bilinear resize to one column");
+    var ow = pixel_buffer_data(one_w);
+    assert_eq(load32(ow + 0), 0x1B591D75, "starts at the source's first pixel");
+    assert_eq(load32(ow + 4), 0x6E571F93, "takes the mean of the first column in the middle");
+    assert_eq(load32(ow + 8), 0xC15521B1, "and ends at the first column's last");
+    pixel_buffer_free(one_w);
+    var one_h = got(gpu_resize(ctx, tri, 5, 1, SF_BILINEAR, err), "and to one row");
+    eq5(pixel_buffer_data(one_h), 0x1B591D75, 0x5C822AAD, 0x9DAA37E5, 0xA8C36E78, 0xB3DCA50A,
+      "gives the first source row");
+    pixel_buffer_free(one_h);
+    pixel_buffer_free(tri);
+    # A one-pixel source has no neighbour to read on either axis.
+    var dot = pixel_buffer_zeroed(1, 1, PF_RGBA8, perr);
+    store32(pixel_buffer_data(dot), 0x9DAA37E5);
+    var dz = got(gpu_resize(ctx, dot, 3, 1, SF_BILINEAR, err), "a one-pixel source resizes");
+    var dzr = pixel_buffer_data(dz);
+    assert_eq(load32(dzr + 0), 0x9DAA37E5, "to copies of itself");
+    assert_eq(load32(dzr + 4), 0x9DAA37E5, "in every");
+    assert_eq(load32(dzr + 8), 0x9DAA37E5, "column");
+    pixel_buffer_free(dz);
+    pixel_buffer_free(dot);
+
     # --- format guard ---
     var yuv = pixel_buffer_zeroed(4, 2, PF_YUV420P, perr);
     # ⚠ The RETURN is an RG_ERR_* code; the GPU code goes through err_out. The
@@ -320,6 +554,9 @@ if (ctx != 0) {
     assert_eq(gpu_invert(ctx, yuv, err), RG_ERR_INVALID_FORMAT, "a non-RGBA8 buffer is refused");
     assert_eq(load64(err), RG_GPU_ERR_FORMAT, "with a GPU format error through err_out");
     pixel_buffer_free(yuv);
+
+    # --- whole images against mabda's goldens, all twelve kernels ---
+    gpu_goldens(ctx, err, perr);
 
     # --- the kernel cache serves the second call ---
     # Nothing observable distinguishes a cache hit from a rebuild except that it
@@ -362,7 +599,7 @@ if (ctx != 0) {
     var cache = gpu_context_shader_cache(ctx);
     assert_eq(cache != 0, 1, "the context owns a shader cache");
     var before = vec_len(cache);
-    assert_eq(before > 0, 1, "which is populated after the operations above");
+    assert_eq(before, 24, "which holds a selector and a module for each of the twelve kernels");
     seed4(buf);
     gpu_invert(ctx, buf, err);
     assert_eq(vec_len(cache), before, "a repeat call reuses the cached module rather than rebuilding");
@@ -375,7 +612,7 @@ if (ctx != 0) {
     # A SECOND context, after the first is freed, must build its own modules and
     # produce the same answers. This is the assertion a process-global cache
     # fails: it would hand the new context a module staged on a closed fd.
-    var ctx2 = gpu_context_new_amd(err);
+    var ctx2 = gpu_hw_open(err);
     if (ctx2 != 0) {
         assert_eq(gpu_context_shader_cache(ctx2) != 0, 1, "the second context has its own cache");
         assert_eq(vec_len(gpu_context_shader_cache(ctx2)), 0, "which starts empty");

@@ -103,14 +103,12 @@ with the three blur rows at 2.3.1. At 2.3.0, before ADR 003, the median was 8.0�
   - `crop` (53×) and `flip_vertical` (32×), which copy whole rows with `memcpy`;
   - `flip_horizontal` (18×) and `fill_solid` (18.5×), which store per pixel.
 
-  An architecture-guarded fast path belongs upstream. A word-at-a-time copy in ranga
-  is the local alternative (roadmap 2.6.x).
+  Fixed upstream in cyrius 6.7.19 (see [Since 2.5.0](#since-250)).
 - **Per-byte f32 through helper calls:** `fade` (57×), `dissolve` (50×), the angled
   and radial gradients (37–42×), `vibrance` (27×), `color_balance` (21×),
   `channel_mixer` and `contrast` (16–17×). `fade` makes four helper calls per
-  channel, and Cyrius does not inline (see "What the inline experiment showed"
-  below). Inlining these by hand, as was done for the blurs in 2.0.x, is the first
-  thing to try (roadmap 2.6.x).
+  channel, and at 6.7.18 Cyrius did not inline them (see "What the inline experiment
+  showed" below). They are inlined since 2.5.0.
 - **`equalize` (31×) and `auto_levels` (41×)** make two passes over the frame, the
   second converting each channel through f32 helper calls.
 - **The YUV inverses (37×) and `nv12_to_rgba` (52×)** are SSE2 in Rust, 8 pixels per
@@ -323,12 +321,13 @@ Vulkan, and the port goes through mabda's native amdgpu backend.
 | `gpu_flip_horizontal_1080p` | 4.70 ms | 5.58 ms | 46.50 ms | 8.3× |
 | `cpu_flip_horizontal_1080p` | 1.98 ms | 1.62 ms | 27.39 ms | 16.9× |
 
-**MISSING** means the port has no implementation yet, and the suite says so instead
+**MISSING** means the port had no implementation, and the suite says so instead
 of timing anything (roadmap 2.5.x):
 - `gpu_blend`: no blend kernel has been written;
 - `gpu_gaussian_blur`: `gpu_spirv.cyr` has no loop helpers;
 - `gpu_noise_gaussian`: mabda's lowerer has no log, sin or cos;
-- bilinear `gpu_resize`: the module exceeds mabda's 256-id cap;
+- bilinear `gpu_resize`: the module exceeded mabda's 256-id cap. 2.5.0 has it, and times
+  it;
 - `GpuChain`: not ported.
 
 The first four are probed with a real call, so one that starts working is timed
@@ -342,15 +341,85 @@ without editing the suite.
   16 MB, about 30 ms at the roughly 530 MB/s that `crop` also gets on the CPU.
 - So these rows measure two copies, not the shaders. Rust's wgpu path runs the same
   operations in 2.4–3 ms on the same iGPU.
-- The fix is upstream: an architecture-guarded `memcpy` in the stdlib, or mabda
-  mapping buffers so it doesn't copy (roadmap 2.6.x). A `GpuChain` that keeps buffers
-  resident between operations would remove most of the copies anyway (2.5.x).
+- That was fixed upstream, by cyrius 6.7.19's `memcpy` (see [Since 2.5.0](#since-250)). A
+  `GpuChain` that keeps buffers resident between operations would remove most of the copies
+  anyway (2.5.x).
 
 Even so, the native GPU path is already ahead of the port's CPU path where the
 per-pixel work is heavy: about 10.6× for dissolve and fade, and 2.9× for saturation.
 For the light operations (invert, brightness, crop, flip) the copies cost more than
 the work. `cpu_blend_normal_1080p` is 0.4×, faster than Rust, through the SSE2 row
 kernel.
+
+## Since 2.5.0
+
+The tables above are 2.3.x on cyrius 6.7.18 and have not been taken again. This section
+compares 2.4.0 built with 6.7.18 against 2.5.0 built with 6.7.24, on the same machine and
+the same workloads.
+
+The host was busy with other work (a load average of 55 to 85). So this is CPU time, not
+wall clock: the least of three runs each, the two versions alternating. Read the ratios.
+The times are about twice those of a quiet machine, and none of this was compared with
+Rust.
+
+| Benchmark | 2.4.0 on 6.7.18 | 2.5.0 on 6.7.24 | Faster | Of that, the toolchain |
+|---|---:|---:|---:|---:|
+| `buffer_pool_acquire_release` | 22.2 ms | 2.1 ms | 10.5× | 10.6× |
+| `gradient_linear_1080p` | 27.1 ms | 3.0 ms | 8.9× | 10.2× |
+| `fade_1080p` | 677 ms | 85.8 ms | 7.9× | 3.7× |
+| `auto_levels_1080p` | 659 ms | 91.5 ms | 7.2× | 3.7× |
+| `gradient_linear_angled_1080p` | 1242 ms | 192 ms | 6.5× | 3.1× |
+| `dissolve_1080p` | 963 ms | 152 ms | 6.3× | 3.0× |
+| `gradient_radial_1080p` | 1251 ms | 210 ms | 6.0× | 2.9× |
+| `flip_vertical_1080p` | 33.2 ms | 6.0 ms | 5.6× | 4.1× |
+| `equalize_1080p` | 649 ms | 122 ms | 5.3× | 3.3× |
+| `wipe_1080p` | 37.7 ms | 8.2 ms | 4.6× | 4.6× |
+| `crop_1080p_to_720p` | 14.9 ms | 4.1 ms | 3.6× | 4.3× |
+| `flip_horizontal_1080p` | 59.6 ms | 15.6 ms | 3.8× | 1.1× |
+| `vibrance_1080p` | 509 ms | 147 ms | 3.5× | 2.3× |
+| `channel_mixer_1080p` | 234 ms | 97.0 ms | 2.4× | 1.5× |
+| `premultiply_alpha_1080p` | 53.7 ms | 23.5 ms | 2.3× | 1.3× |
+| `apply_mask_1080p` | 21.3 ms | 9.3 ms | 2.3× | 1.7× |
+| `contrast_1080p` | 214 ms | 107 ms | 2.0× | 2.0× |
+| `rgbaf32_to_rgba8_1080p` | 215 ms | 115 ms | 1.9× | 1.5× |
+| `composite_at_640x480_on_1080p` | 16.4 ms | 8.6 ms | 1.9× | 1.4× |
+| `luminance_histogram_1080p` | 40.9 ms | 21.9 ms | 1.9× | 1.5× |
+| `color_balance_1080p` | 384 ms | 231 ms | 1.7× | 1.5× |
+| `auto_white_balance_1080p` | 134 ms | 85.2 ms | 1.6× | 1.4× |
+| `saturation_1080p` | 172 ms | 105 ms | 1.6× | 1.7× |
+| `fill_solid_1080p` | 5.1 ms | 4.1 ms | 1.2× | 1.2× |
+
+Where the last column is the larger one, the difference is noise.
+
+Over all 100 benchmarks of `tests/ranga.bcyr`, run three times each in the same way, the
+median takes 0.62 of the CPU time it did. `resize_nearest` takes 1.03, which is noise, and
+the other 99 take 0.93 or less.
+
+Two causes account for most of this:
+- **`memcpy` and `memset`** move 8 bytes at a time since cyrius 6.7.19. They were the byte
+  loops described above.
+- **`#inline`:** ranga's per-channel f32 helpers carry the mark since 2.5.0, so they are
+  copied into the loops that use them. Of the 26, cyrius 6.7.18 already takes the 14
+  simplest: at most two parameters, no branch and no local. The other 12 need 6.7.23.
+
+`flip_horizontal` had a cause of its own: it called `memcpy` for the four bytes of every
+pixel. It moves them as one 32-bit word now.
+
+**GPU calls** are measured by the clock on the wall, the least of 60 calls at 1080p on the
+same busy host, on the Radeon Vega:
+
+| Operation | 2.4.0 on 6.7.18 | 2.5.0 on 6.7.24 |
+|---|---:|---:|
+| `gpu_invert` | 59 ms | 8.1 ms |
+| `gpu_saturation` | 59 ms | 8.7 ms |
+| `gpu_flip_horizontal` | 90 ms | 15 ms |
+| `gpu_resize`, bilinear to 720p | refused | 10 ms |
+
+One benchmark is slower, `color_temperature_to_rgb`, from 0.2 µs to 1.3 µs. prakash 2.16.0
+rounds each of its channels correctly. The other seven of `spectral.bcyr` take between 0.6
+and 0.85 of the time they did.
+
+No 2.5.0 rows are in `bench-history.csv`, because the host never went quiet.
 
 ## Earlier performance passes (2.0.x)
 
@@ -374,12 +443,13 @@ Adding `pixel_buffer_uninit` for the callers that provably overwrite every byte:
 
 Filed upstream as
 `cyrius/docs/development/issues/2026-08-17-fl-calloc-byte-loop-over-already-zero-mmap.md`
-with a three-line fix. **If that lands, the consumer-side workaround should be
-reverted** — it trades guaranteed-zero buffers for uninitialised ones across a
-dozen call sites, and the hazard is untestable (fresh mmap reads as zero, so a
-wrong use only breaks once the allocator recycles). `affine_transform` and
-`perspective_transform` deliberately keep the zeroed path: their skipped pixels
-*are* the transparent black.
+with a three-line fix, which landed in cyrius 6.5.28. The consumer-side workaround
+stays all the same: the allocator recycles freed blocks, since 6.7.22 those of up to 256 KB
+(a 256×256 RGBA image), and a recycled one does have to be cleared. A larger one comes from
+the kernel as zeros, and `fl_calloc` leaves it alone. The hazard, a caller that skips a
+byte, is tested since 2.5.0 (`fl_poison_enable()` in the three suites concerned).
+`affine_transform` and `perspective_transform` deliberately keep the zeroed path: their
+skipped pixels *are* the transparent black.
 
 #### Vector kernels, in the order they were cheapest to write
 
@@ -435,7 +505,10 @@ across multiple pairs, and the `pairs == 0` guard.
 
 Cyrius leaves **general function inlining off by default** (`_INLINE_OK`, a
 compiler-internal default-0 that a consumer cannot switch on). Small helper
-functions in a hot loop are therefore real calls, and the cost is large:
+functions in a hot loop are therefore real calls unless they carry `#inline`. These
+figures are from before cyrius had that mark, which came with 6.5.63. It takes a helper as
+small as `_fk_u8_to_f32` at 6.7.18 already, and `_fk_fma`, with its three parameters, since
+6.7.23 (see [Since 2.5.0](#since-250)). The cost of the calls is large:
 rewriting the two separable blur passes to do their f32 arithmetic inline
 instead of through `_fk_fma` / `_fk_u8_to_f32` took
 

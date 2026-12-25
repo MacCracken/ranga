@@ -1,27 +1,21 @@
-# gpu_nvidia.tcyr — the native NVIDIA backend: context, buffers and the guard
+# gpu_nvidia.tcyr — the native NVIDIA backend: context, buffers and compute
 #
-# ⚠ GATED ON AN NVIDIA CONTEXT, NOT AN AMD ONE. The other GPU suites open
-# `gpu_context_new_amd`; this one opens `gpu_context_new_nvidia` and runs only
-# when that succeeds (mabda 4.2.0: nouveau DRM, SM75). Without an NVIDIA card it
-# prints SKIPPED and passes, which is what it does on the AMD dev host and in CI.
+# ⚠ GATED ON AN NVIDIA CONTEXT AND NO OTHER. The other GPU suites take whichever
+# card opens, AMD first (gpu_hw_open); this one opens `gpu_context_new_nvidia`
+# and runs only when that succeeds (nouveau DRM, SM75). So a host with both cards
+# tests both. Without an NVIDIA card it prints SKIPPED and passes, which is what
+# it does on the AMD dev host and in CI.
 #
 # It runs on `chew` (GeForce GTX 1660 SUPER, TU116, nouveau + NVK) from a static
 # binary built here, because chew has no toolchain:
 #   cyrius build tests/gpu_nvidia.tcyr build/gpu_nvidia
 #   scp build/gpu_nvidia chew: && ssh chew ./gpu_nvidia
 #
-# WHAT IT PINS. mabda 4.2.0's NVIDIA backend opens a context and moves buffers,
-# but it cannot run ranga's kernels: it takes precompiled SASS, its SPIR-V→SASS
-# compiler (mabda N9) is unshipped, and handed SPIR-V it uploads the words as
-# machine code and nouveau kills the channel. So:
-#   * the context and buffer round trip must WORK;
-#   * every compute operation must return RG_GPU_ERR_UNSUPPORTED and leave its
-#     buffers alone (ADR 005);
-#   * and no shader module may have been created, which is the part that keeps
-#     the card alive. The per-context shader cache is the observable for that.
-#
-# When mabda ships N9 and ranga lifts the guard, this suite is what fails first,
-# by design: flip the UNSUPPORTED rows to the AMD suites' expected values.
+# WHAT IT PINS. mabda compiles ranga's SPIR-V to SM75 machine code since 4.4.0,
+# and ranga lets NVIDIA contexts compute since 2.5.0 (ADR 005). Every operation
+# must succeed there with the bytes the AMD suites expect: the same small images,
+# and the same goldens on a whole one. Up to 2.4.0 this suite pinned the opposite,
+# that all of them were refused, because mabda 4.2.0 ran SPIR-V as machine code.
 
 include "src/error.cyr"
 include "src/bytevec.cyr"
@@ -33,6 +27,7 @@ include "src/gpu_context.cyr"
 include "src/gpu_buffer.cyr"
 include "src/gpu_pipeline.cyr"
 include "tests/gpu_hw.cyr"
+include "tests/gpu_goldens.cyr"
 
 alloc_init();
 
@@ -60,20 +55,35 @@ fn is_seed4(b) {
     return 1;
 }
 
-# An in-place operation on NVIDIA: the RG_ERR_* return, the GPU code through
-# err_out, and the buffer left exactly as seeded. Three assertions.
-fn refused(rc, b, name) {
-    assert_eq(rc, RG_ERR_UNSUPPORTED_CONVERSION, name);
-    assert_eq(load64(err), RG_GPU_ERR_UNSUPPORTED, "  with RG_GPU_ERR_UNSUPPORTED through err_out");
-    assert_eq(is_seed4(b), 1, "  and the buffer is untouched");
+# An operation that writes `b`: the RG_ERR_* return, the GPU code through
+# err_out, and the four pixels. Three assertions.
+fn ran(rc, b, a0, a1, a2, a3, name) {
+    assert_eq(rc, RG_ERR_NONE, name);
+    assert_eq(load64(err), RG_GPU_ERR_NONE, "  with no error through err_out");
+    var r = pixel_buffer_data(b);
+    var ok = 1;
+    if (load32(r + 0)  != a0) { ok = 0; }
+    if (load32(r + 4)  != a1) { ok = 0; }
+    if (load32(r + 8)  != a2) { ok = 0; }
+    if (load32(r + 12) != a3) { ok = 0; }
+    assert_eq(ok, 1, "  and the AMD suites' pixels");
     return 0;
 }
 
-# A producing operation on NVIDIA: no buffer, and UNSUPPORTED. Two assertions.
-fn refused_new(out, name) {
-    assert_eq(out, 0, name);
-    assert_eq(load64(err), RG_GPU_ERR_UNSUPPORTED, "  with RG_GPU_ERR_UNSUPPORTED through err_out");
-    if (out != 0) { pixel_buffer_free(out); }
+# An operation that returns a new buffer: its first and last pixels. Three
+# assertions. Frees the buffer.
+fn ran_new(out, first, last, name) {
+    assert_eq(out != 0, 1, name);
+    if (out == 0) {
+        # Keep the count whole if the operation failed, so HW_N still holds.
+        assert_eq(0, 1, "  with its first pixel");
+        assert_eq(0, 1, "  and its last");
+        return 0;
+    }
+    var r = pixel_buffer_data(out);
+    assert_eq(load32(r), first, "  with its first pixel");
+    assert_eq(load32(r + pixel_buffer_len(out) - 4), last, "  and its last");
+    pixel_buffer_free(out);
     return 0;
 }
 
@@ -81,7 +91,7 @@ fn refused_new(out, name) {
 test_group("nvidia context");
 
 # HW_N: the assertions below that need an NVIDIA context (tests/gpu_hw.cyr).
-var HW_N = 53;
+var HW_N = 84;
 var ctx = gpu_context_new_nvidia(err);
 if (ctx == 0) {
     assert_eq(load64(err) < 0, 1, "with no NVIDIA GPU, context creation reports an error");
@@ -94,15 +104,14 @@ if (ctx != 0) {
     assert_eq(streq(gpu_context_backend_name(ctx), "native-nvidia"), 1,
       "the native NVIDIA backend reports itself as native-nvidia");
     assert_eq(gpu_context_mabda(ctx) != 0, 1, "the unwrapped mabda context is non-null");
-    # ADR 005. Everything below follows from this one value.
-    assert_eq(gpu_context_supports_compute(ctx), 0,
-      "the NVIDIA backend does not support ranga's compute (no SPIR-V→SASS in mabda 4.2.0)");
+    # ADR 005. Everything below the buffer checks follows from this one value.
+    assert_eq(gpu_context_supports_compute(ctx), 1, "the NVIDIA backend supports ranga's compute");
 
     # ================================================================
     test_group("nvidia buffers");
 
-    # The half of the backend that works. Upload, download, compare every byte
-    # and the metadata the download rebuilds the PixelBuffer from.
+    # Upload, download, compare every byte and the metadata the download rebuilds
+    # the PixelBuffer from.
     var buf = pixel_buffer_zeroed(4, 1, PF_RGBA8, perr);
     assert_eq(load64(perr), RG_ERR_NONE, "the working buffer allocates");
     seed4(buf);
@@ -141,52 +150,60 @@ if (ctx != 0) {
     }
 
     # ================================================================
-    test_group("nvidia compute guard");
+    test_group("nvidia compute");
 
-    # The eleven operations that have a kernel. On AMD each of these runs; here
-    # each must be refused before any SPIR-V reaches mabda.
+    # The values are gpu_pipeline.tcyr's, on the same four pixels.
     seed4(buf);
-    refused(gpu_invert(ctx, buf, err), buf, "gpu_invert is refused");
+    ran(gpu_invert(ctx, buf, err), buf, 4292853663, 4286545791, 1073741824, 4294967295,
+      "gpu_invert runs");
     seed4(buf);
-    refused(gpu_grayscale(ctx, buf, err), buf, "gpu_grayscale is refused");
+    ran(gpu_grayscale(ctx, buf, err), buf, 4282664004, 4286611584, 1090519039, 4278190080,
+      "gpu_grayscale runs");
     seed4(buf);
-    refused(gpu_fade(ctx, buf, 0.5, err), buf, "gpu_fade is refused");
+    ran(gpu_fade(ctx, buf, 0.5, err), buf, 4279246896, 4282400832, 1082163328, 4278190080,
+      "gpu_fade runs");
     seed4(buf);
-    refused(gpu_brightness_contrast(ctx, buf, 0.1, 1.5, err), buf,
-      "gpu_brightness_contrast is refused");
+    ran(gpu_brightness_contrast(ctx, buf, 0.1, 1.5, err), buf, 4279715703, 4289177511, 1090519039,
+      4278190080, "gpu_brightness_contrast runs");
     seed4(buf);
-    refused(gpu_saturation(ctx, buf, 2.0, err), buf, "gpu_saturation is refused");
+    ran(gpu_saturation(ctx, buf, 2.0, err), buf, 4278205564, 4286611584, 1090519039, 4278190080,
+      "gpu_saturation runs");
 
-    # Two-buffer: `dst` is the buffer that would have been written.
-    var src = pixel_buffer_zeroed(4, 1, PF_RGBA8, perr);
-    var sd = pixel_buffer_data(src);
-    var si = 0;
-    while (si < 4) { store32(sd + si * 4, 0xFF404040); si = si + 1; }
+    # Two-buffer: `dst` is the buffer that is written, `buf` the source.
+    var dst = pixel_buffer_zeroed(4, 1, PF_RGBA8, perr);
+    var dd = pixel_buffer_data(dst);
+    var di = 0;
+    while (di < 4) { store32(dd + di * 4, 0xFF404040); di = di + 1; }
     seed4(buf);
-    refused(gpu_dissolve(ctx, src, buf, 0.5, err), buf, "gpu_dissolve is refused");
-    seed4(buf);
-    refused(gpu_wipe(ctx, src, buf, 0.5, err), buf, "gpu_wipe is refused");
-    pixel_buffer_free(src);
+    ran(gpu_dissolve(ctx, buf, dst, 0.5, err), dst, 4281352272, 4284506208, 2694881440, 4280295456,
+      "gpu_dissolve runs");
+    di = 0;
+    while (di < 4) { store32(dd + di * 4, 0xFF404040); di = di + 1; }
+    ran(gpu_wipe(ctx, buf, dst, 0.5, err), dst, 0xFF404040, 0xFF404040, 0x40FFFFFF, 0xFF000000,
+      "gpu_wipe runs");
+    pixel_buffer_free(dst);
 
-    # Producing: no output buffer comes back.
-    seed4(buf);
-    refused_new(gpu_flip_horizontal(ctx, buf, err), "gpu_flip_horizontal is refused");
-    refused_new(gpu_flip_vertical(ctx, buf, err), "gpu_flip_vertical is refused");
-    refused_new(gpu_crop(ctx, buf, 1, 0, 3, 1, err), "gpu_crop is refused");
-    refused_new(gpu_resize(ctx, buf, 8, 2, SF_NEAREST, err), "gpu_resize (nearest) is refused");
-    assert_eq(is_seed4(buf), 1, "and none of the four touched the source");
+    # Producing: a new buffer, and the source left alone.
+    ran_new(gpu_flip_horizontal(ctx, buf, err), 0xFF000000, 0xFF204060, "gpu_flip_horizontal runs");
+    ran_new(gpu_flip_vertical(ctx, buf, err), 0xFF204060, 0xFF000000, "gpu_flip_vertical runs");
+    ran_new(gpu_crop(ctx, buf, 1, 0, 3, 1, err), 0xFF808080, 0x40FFFFFF, "gpu_crop runs");
+    ran_new(gpu_resize(ctx, buf, 8, 2, SF_NEAREST, err), 0xFF204060, 0xFF000000,
+      "gpu_resize (nearest) runs");
+    ran_new(gpu_resize(ctx, buf, 8, 2, SF_BILINEAR, err), 0xFF204060, 0xFF000000,
+      "gpu_resize (bilinear) runs");
+    assert_eq(is_seed4(buf), 1, "and none of the five touched the source");
 
-    # ⚠ A DEGENERATE CROP IS NOT REFUSED. It needs no GPU work (Rust returned an
-    # empty buffer without dispatching, and so does ranga), so it never reaches
-    # the guard and succeeds on every backend. Pinned so nobody "fixes" it into
-    # an UNSUPPORTED that AMD would not give.
+    # Whole images, all twelve kernels, against mabda's goldens.
+    gpu_goldens(ctx, err, perr);
+
+    # A degenerate crop needs no GPU work (Rust returned an empty buffer without
+    # dispatching, and so does ranga), so it succeeds on every backend.
     var cempty = gpu_crop(ctx, buf, 2, 0, 1, 1, err);
     assert_eq(cempty != 0, 1, "a degenerate crop still returns a buffer");
     assert_eq(load64(err), RG_GPU_ERR_NONE, "and succeeds, because nothing is dispatched");
     if (cempty != 0) { pixel_buffer_free(cempty); }
 
-    # The stubs were already UNSUPPORTED on every backend; the guard changes
-    # nothing for them.
+    # The operations with no kernel are UNSUPPORTED here as on every backend.
     # Mode 0 is BM_NORMAL; blend.cyr is not included, since the stub reads no mode.
     assert_eq(gpu_blend(ctx, buf, buf, 0, F64_ONE, err), RG_ERR_OTHER,
       "gpu_blend is a stub here as everywhere");
@@ -194,25 +211,21 @@ if (ctx != 0) {
     assert_eq(gpu_gaussian_blur(ctx, buf, 2, err), 0, "gpu_gaussian_blur likewise");
     assert_eq(load64(err), RG_GPU_ERR_UNSUPPORTED, "  reporting UNSUPPORTED");
 
-    # The format guard still runs first, so a bad buffer gets the same answer
-    # on every backend.
+    # The format check runs before the backend is asked, so a bad buffer gets the
+    # same answer everywhere.
     var yuv = pixel_buffer_zeroed(4, 2, PF_YUV420P, perr);
     assert_eq(gpu_invert(ctx, yuv, err), RG_ERR_INVALID_FORMAT,
       "a non-RGBA8 buffer is refused for its format, before the backend guard");
     assert_eq(load64(err), RG_GPU_ERR_FORMAT, "  with RG_GPU_ERR_FORMAT");
     pixel_buffer_free(yuv);
 
-    # ⚠ THE ASSERTION THAT KEEPS THE CARD ALIVE. Every compiled module lands in
-    # this per-context cache. Empty after all of the above means no shader
-    # module was ever created on this context, so no SPIR-V was uploaded as
-    # SASS and nothing reached the dispatch. Up to 2.3.2, gpu_invert alone put
-    # one here, and the dispatch that followed killed the channel.
+    # Every compiled module lands in this per-context cache, a selector and a
+    # module for each kernel, however often it ran.
     var cache = gpu_context_shader_cache(ctx);
     assert_eq(cache != 0, 1, "the context owns a shader cache");
-    if (cache != 0) {
-        assert_eq(vec_len(cache), 0, "and it is EMPTY: no SPIR-V reached the NVIDIA backend");
-    }
-    if (cache == 0) { assert_eq(0, 1, "and it is EMPTY: no SPIR-V reached the NVIDIA backend"); }
+    var cached = 0;
+    if (cache != 0) { cached = vec_len(cache); }
+    assert_eq(cached, 24, "holding each of the twelve kernels once");
 
     pixel_buffer_free(buf);
     gpu_context_free(ctx);

@@ -2,6 +2,159 @@
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-24
+
+Opens milestone 2.5.x, "GPU", on cyrius 6.7.24. GPU compute now runs on NVIDIA as well as
+AMD, because mabda compiles ranga's SPIR-V for both. `gpu_resize` gains bilinear and
+bicubic, and three GPU leaks are closed. The transitions, the gradients, `equalize`,
+`auto_levels`, `vibrance` and `contrast` take between a tenth and a half of the CPU time
+they did, with the same output. The two open issues are closed.
+
+**One gap:** these binaries have not been run on an NVIDIA card. What was checked instead is
+under "NVIDIA" below, and `docs/development/state.md` has the commands to run there.
+
+### Added
+
+- **GPU compute on native NVIDIA** ([ADR 005](docs/adr/005-gpu-compute-runs-only-on-native-amd.md),
+  amended). mabda has compiled SPIR-V to SM75 since its 4.4.0, so
+  `gpu_context_supports_compute` answers 1 for a native NVIDIA context. The eleven native
+  operations run there, where 2.4.0 returned `RG_GPU_ERR_UNSUPPORTED`. wgpu and every other
+  backend are still refused, before anything is uploaded.
+- **`gpu_resize` takes `SF_BILINEAR` and `SF_BICUBIC`,** which returned
+  `RG_GPU_ERR_UNSUPPORTED`. Both run the bilinear kernel, as Rust's did; the CPU `resize`
+  is the one with real bicubic. The kernel was in the tree and passed mabda's limits only
+  from 4.4.0. It rounds half up, where Rust's shader rounds half to even: in an f32 model of
+  both, 217 of 14,024 random bytes differ, each by 1. An unknown filter is still
+  UNSUPPORTED, and a size of 0 is still an error.
+- **`LICENSE`:** the GPL-3.0-only text the README already linked to.
+
+### Changed
+
+- **Toolchain:** cyrius 6.7.18 → **6.7.24**.
+  - The core, spectral and hwaccel bundles still build with 6.7.18. Before 6.7.23 the
+    compiler ignores 12 of the 26 new `#inline` marks and prints a warning for each.
+  - The gpu bundle needs cyrius 6.7.21 or later and mabda 4.4.0 or later.
+- **Dependencies:** prakash 2.15.2 → **2.16.0**, ai-hwaccel 2.5.6 → **2.6.0**, mabda 4.2.0 →
+  **4.5.4** (4.5.5 needs cyrius 6.8.0). chitra and samvada no longer come with mabda.
+- **With the `spectral` feature, some results move, because prakash corrected them:**
+  - three cells of the standard tables are now the CIE's. x̄ at 485 nm is 0.05795, not
+    0.05801, so every colour from the 1931 observer moves a little;
+    `spectral_wavelength_to_cie_xyz` and `spectral_spd_to_cie_xyz` are among them. The other
+    two are D65 at 640 nm and D50 at 540 nm;
+  - `wavelength_to_rgb` and `color_temperature_to_rgb` round each channel correctly. Above
+    6,600 K green was 3 to 10 parts in 10¹⁰ low. A temperature costs 1.3 µs instead of
+    0.2 µs.
+- **With the `hwaccel` feature,** ai-hwaccel 2.6.0 can find Groq cards and the Samsung and
+  MediaTek accelerators, which it looked for in the wrong places, so `hw_probe` can report
+  more on such a host.
+- **`equalize`, `auto_levels`, the transitions and the gradients share one f32 → byte cast,**
+  `_rg_f32_sat_u8`, which the colour code already used. The old casts and this one agree on
+  all 587 million f32 values between 2⁻²⁶ and 2⁹ of either sign, and on 4.3 million spread
+  over the rest, NaN and the infinities included.
+- **Helpers called once per channel are marked `#inline`,** in `error.cyr`, `composite.cyr`,
+  `filter_point.cyr` and `histogram.cyr`. `vibrance` finds its largest and smallest channel
+  on the bytes, and `levels` applies its table through `curves`. `flip_horizontal` moves
+  each pixel as one word, where it called `memcpy` for four bytes.
+
+### Fixed
+
+- **`gpu_context_free` left the context's two caches behind.** They now come from the
+  freelist and go back to it.
+- **`gpu_buffer_upload` leaked the GPU buffer** when the allocation after it failed.
+- **A context that could not be wrapped for lack of memory stayed open.** One that ranga
+  opened is now closed; one passed in by the caller is left to the caller.
+- **An allocation that failed while a kernel was being built could give a wrong module.**
+  The SPIR-V builder forgot a failure in its table of types and constants, or in the middle
+  of a long entry-point name or of the ids listed after it, and a kernel with no memory for
+  its own record passed on an empty module. Any of these now marks the builder failed,
+  `spv_finish` refuses the module, and the operation reports `RG_GPU_ERR_BUFFER_OP`.
+- **A kernel that mabda compiled and had no memory to place** was reported as
+  `RG_GPU_ERR_UNSUPPORTED`, as if the backend could not run it. It is
+  `RG_GPU_ERR_BUFFER_OP` now, like any other failed attempt.
+- **An empty `gpu_crop` with no memory for its header** returned 0 with no error. It
+  reports `RG_GPU_ERR_BUFFER_OP`.
+- **The SPIR-V modules are valid.** Each entry point listed its storage buffers in its
+  interface, which SPIR-V 1.3 does not allow. All twelve modules now pass
+  `spirv-val --target-env vulkan1.1`, where all twelve failed. mabda compiles the old and
+  the new to the same machine code, for both cards.
+- **The clash with hisab is gone,** from hisab's side. A program with both libraries took
+  the wrong `srgb_to_linear` with only a warning; hisab 3.6.0 renamed its four functions.
+  `src/spectral.cyr` now says which hisab to use.
+- **CI and the release workflow download the cyrius installer, then run it.** Piped into
+  `sh`, a failed download passed as an empty script.
+
+### NVIDIA
+
+- mabda 4.5.4 compiles all twelve kernels for SM75, and the code is the same, byte for byte,
+  as for the copies of ranga's kernels that mabda keeps. mabda's changelog records those
+  matching their expected output on a GTX 1660 SUPER.
+- `tests/gpu_nvidia.tcyr` now expects every operation to run, with the pixels the AMD suites
+  expect. On a host without an NVIDIA card it prints SKIPPED. With an AMD context put in its
+  place, all of its operation rows pass.
+
+### Performance
+
+CPU time per call at 1080p, 2.4.0 on cyrius 6.7.18 against this release on 6.7.24: the
+least of three runs each, alternating. The host was busy (a load average of 55 to 85), so
+read the ratios and not the times.
+
+| | 2.4.0 | 2.5.0 | faster | of that, the toolchain |
+|---|---:|---:|---:|---:|
+| `fade_1080p` | 677 ms | 85.8 ms | 7.9× | 3.7× |
+| `auto_levels_1080p` | 659 ms | 91.5 ms | 7.2× | 3.7× |
+| `gradient_linear_angled_1080p` | 1242 ms | 192 ms | 6.5× | 3.1× |
+| `dissolve_1080p` | 963 ms | 152 ms | 6.3× | 3.0× |
+| `gradient_radial_1080p` | 1251 ms | 210 ms | 6.0× | 2.9× |
+| `equalize_1080p` | 649 ms | 122 ms | 5.3× | 3.3× |
+| `vibrance_1080p` | 509 ms | 147 ms | 3.5× | 2.3× |
+| `channel_mixer_1080p` | 234 ms | 97.0 ms | 2.4× | 1.5× |
+| `premultiply_alpha_1080p` | 53.7 ms | 23.5 ms | 2.3× | 1.3× |
+| `contrast_1080p` | 214 ms | 107 ms | 2.0× | 2.0× |
+| `buffer_pool_acquire_release` | 22.2 ms | 2.1 ms | 10.5× | 10.6× |
+| `flip_vertical_1080p` | 33.2 ms | 6.0 ms | 5.6× | 4.1× |
+| `flip_horizontal_1080p` | 59.6 ms | 15.6 ms | 3.8× | 1.1× |
+| `crop_1080p_to_720p` | 14.9 ms | 4.1 ms | 3.6× | 4.3× |
+
+- **All 100 benchmarks of `tests/ranga.bcyr`:** the median takes 0.62 of the CPU time it
+  did. None is slower beyond the noise: `resize_nearest` is 1.03, the other 99 are 0.93 or
+  less.
+- **A GPU call at 1080p** took 59 ms on the same busy host and takes 8 (`gpu_invert`, wall
+  clock, the least of 60 calls). Most of it was the copy in and out, one byte at a time
+  before cyrius 6.7.19.
+- `docs/benchmarks-rust-v-cyrius.md` has the whole table. Nothing was compared with Rust
+  again.
+
+### Tests
+
+**3,082 assertions across 27 suites**, up from 2,839 across 26, on an AMD host. 208 of them
+need a GPU; the other 2,874 run in CI.
+- `tests/hisab_names.tcyr` (10) is new. It puts `dist/ranga.cyr` and hisab 3.6.0's bundle in
+  one program and checks both libraries' values. hisab is a test-scope dependency for it, so
+  a project that depends on ranga does not fetch it.
+- `tests/gpu_goldens.cyr` is new: every GPU operation on a whole image, against the outputs
+  mabda keeps for them.
+- `gpu_kernels.tcyr` compiles every kernel for both cards, on any host.
+- `gpu_spirv.tcyr` and `gpu_pipeline.tcyr` refuse each allocation of a build in turn, for
+  the emitter and for all twelve kernels: once with every later one refused too, and once
+  alone. The backend gets the whole module or none, and nothing leaks. `gpu.tcyr` does the
+  same with the five allocations of a context.
+- `filter_point.tcyr` runs `vibrance` on all six channel orders, and `composite.tcyr` pins the
+  f32 → byte cast at its edges.
+- `transform.tcyr`, `convert.tcyr` and `filter_kernel.tcyr` fill new memory with 0xA5, so an
+  operation that skips a pixel of its output fails. Since cyrius 6.7.22 the allocator hands
+  used blocks of up to 256 KB back, a 256×256 RGBA image, where everything over 4 KB used to
+  come from the kernel as zeros. Larger blocks still do.
+- `icc.tcyr` and `color.tcyr` read records they had already freed, in five places, and
+  `icc.tcyr` wrote into one. They passed because the memory still held the old values. The
+  frees now come after the last use, and the tag-table check looks at the code it names.
+  All 27 suites also pass with every new block filled with 0xA5.
+- The oracle still compares 2,116,558 values and differs only in its accepted groups.
+
+### Bundles
+
+The core bundle is 10,858 lines, spectral 11,026, hwaccel 11,069 and gpu 14,495. The `.deps`
+sidecars are unchanged. `cyrius.lock` holds 62 files and 4 commit pins (68 and 5 before).
+
 ## [2.4.0] - 2026-11-13
 
 Milestone 2.4.x, "surface completion". Outside the GPU layer, every MISSING and

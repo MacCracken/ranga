@@ -454,6 +454,25 @@ assert_eq(px3(bb, 0, 164, 116, 68), 1, "the partly-saturated pixel is boosted");
 # factor == 1 and it is left EXACTLY alone. Plain saturation would push it.
 assert_eq(px3(bb, 1, 255, 0, 0), 1, "a fully-saturated primary is untouched (sat == 1 -> factor 1)");
 
+# Each channel as the largest and each as the smallest. The saturation comes from
+# the largest and smallest byte, so a comparison that skips one channel moves
+# these. Expected values from the formula evaluated in f32 outside Cyrius.
+var six = mkbuf(6, 1);
+put(six, 0, 200, 120, 60, 255);
+put(six, 1, 60, 200, 120, 255);
+put(six, 2, 120, 60, 200, 255);
+put(six, 3, 200, 60, 120, 255);
+put(six, 4, 60, 120, 200, 255);
+put(six, 5, 120, 200, 60, 255);
+assert_eq(vibrance(six, f32c(0.8)), RG_ERR_NONE, "vibrance on the six channel orders succeeds");
+assert_eq(px3(six, 0, 215, 115, 41), 1, "red largest, blue smallest");
+assert_eq(px3(six, 1, 38, 212, 113), 1, "green largest, red smallest");
+assert_eq(px3(six, 2, 126, 51, 225), 1, "blue largest, green smallest");
+assert_eq(px3(six, 3, 221, 48, 122), 1, "red largest, green smallest");
+assert_eq(px3(six, 4, 47, 122, 221), 1, "blue largest, red smallest");
+assert_eq(px3(six, 5, 110, 209, 35), 1, "green largest, blue smallest");
+pixel_buffer_free(six);
+
 # Black has max == 0, where saturation is undefined; Rust pins sat to 0 rather
 # than dividing, so the pixel stays black instead of becoming NaN.
 put(bb, 0, 0, 0, 0, 255);

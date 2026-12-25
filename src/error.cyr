@@ -93,13 +93,13 @@ fn ranga_is_ok(code) {
 # the port keeps matching `rust-old/`. prakash hit the same divergence and shims
 # it in its own error.cyr (`_prk_pow` / `_prk_exp`).
 #
-#   expression              builtin then   builtin at 6.7.18   Rust    shim
+#   expression              builtin then   builtin at 6.7.24   Rust    shim
 #   ganita_f64_pow(0.0, 2)  NaN            0.0                 0.0     0.0
 #   f64_exp(-inf)           NaN            0.0                 0.0     0.0
 #   f64_exp(+inf)           NaN            +inf                +inf    +inf
 #
-# At the 6.7.18 pin the builtins already give Rust's answer at these boundaries
-# (probed for 2.1.2), so the shims are redundant there. They are kept because
+# Since 6.7.18 the builtins give Rust's answer at these boundaries (probed again
+# at 6.7.24), so the shims are redundant there. They are kept because
 # they state the Rust contract independently of the stdlib snapshot. Finite
 # arguments are delegated unchanged, so no in-range result moves.
 
@@ -191,8 +191,8 @@ fn _rg_cbrt(x) {
 #
 # Up to 2.1.1 this guarded |x| >= 2^63, because x86 `fsin`/`fcos` return the
 # ARGUMENT unchanged there (`f64_sin(1e300)` was 1e300). The toolchain has since
-# replaced them: at the 6.7.18 pin `f64_sin`/`f64_cos` reduce every finite argument
-# and match libm bit for bit (checked at 1e20, 3e23, 1.6e60 and f64::MAX), and libm
+# replaced them: since 6.7.18 `f64_sin`/`f64_cos` reduce every finite argument and
+# match libm bit for bit (checked at 1e20, 3e23, 1.6e60 and f64::MAX), and libm
 # is what Rust calls. The old guard therefore turned a correct answer into NaN:
 # `affine_rotate(1e20)` was NaN where Rust is finite.
 #must_use
@@ -211,9 +211,10 @@ fn _rg_cos(x) {
 # Rust's colour code ends every f32 -> byte conversion with
 # `x.clamp(0.0, 255.0) as u8`, and the cast SATURATES: NaN gives 0, anything
 # below 0 gives 0, anything at or above 255 gives 255. Cyrius's f64_to saturates
-# to the i64 range (NaN gives 0, +/-inf give the i64 limits; probed at 6.6.9 and
-# 6.7.18), not to a byte, so every such site clamps through here.
+# to the i64 range (NaN gives 0, +/-inf give the i64 limits; probed at 6.6.9
+# and 6.7.24), not to a byte, so every such site clamps through here.
 #must_use
+#inline
 fn _rg_f32_sat_u8(v) {
     var d = f32_to(v);
     if (f64_eq(d, d) == 0) { return 0; }
@@ -229,6 +230,7 @@ fn _rg_f32_sat_u8(v) {
 # 128 through f64 up to 2.1.2: one input next to each of the 128 half-steps in
 # [0, 1] (scripts/oracle).
 #must_use
+#inline
 fn _rg_f32_round_u8(v: f32) {
     var x: f32 = v * f32_from(255.0) + f32_from(0.5);
     return _rg_f32_sat_u8(x);

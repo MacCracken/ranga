@@ -24,6 +24,7 @@ var outp = fl_alloc(8);
 
 # The invert kernel: data[gid.x] ^= 0x00FFFFFF. Built twice over, so the tests
 # can inspect a fresh module without one test's mutations reaching another.
+var entry_name = "main";
 fn build_invert(s) {
     var voidt = spv_type_void(s);
     var fnt = spv_type_fn(s, voidt);
@@ -31,10 +32,9 @@ fn build_invert(s) {
     var gid = spv_builtin_global_id(s);
     var ssbo = spv_ssbo(s, u32t, 4, 0, 0);
     var entry = spv_id(s);
-    var iface[16];
+    var iface[8];
     store64(&iface, gid);
-    store64(&iface + 8, ssbo);
-    spv_preamble(s, "main", 64, 1, 1, entry, &iface, 2);
+    spv_preamble(s, entry_name, 64, 1, 1, entry, &iface, 1);
     spv_fn_begin(s, entry, voidt, fnt);
     var v3 = spv_type_vec(s, u32t, 3);
     var idv = spv_load(s, v3, gid);
@@ -64,13 +64,14 @@ assert_eq(_sv_str_words("abcde"), 2, "five chars span two words");
 assert_eq(_sv_str_words("GLSL.std.450"), 4, "the ext-inst set name is twelve chars, four words");
 
 # The encoding itself: little-endian bytes packed into words.
-var sb = _sv_buf_new();
-_sv_str_emit(sb, "main");
+var ss = spv_new();
+var sb = load64(ss);
+_sv_str_emit(ss, sb, "main");
 assert_eq(_sv_buf_len(sb), 2, "'main' emits two words");
 # 'm'=0x6D 'a'=0x61 'i'=0x69 'n'=0x6E, low byte first.
 assert_eq(load32(_sv_buf_data(sb)), 0x6E69616D, "packed little-endian");
 assert_eq(load32(_sv_buf_data(sb) + 4), 0, "and the NUL word is zero");
-_sv_buf_free(sb);
+spv_free(ss);
 
 # ================================================================
 test_group("interning");
@@ -186,24 +187,126 @@ assert_eq(at_fn > at_type, 1, "and the function body comes last");
 # first, and it is where a mis-declared type surfaces.
 var idb = spirv_hdr_id_bound(p);
 var types = fl_calloc(idb * SPIRV_TYPE_REC);
-assert_eq(spirv_build_type_table(p, n, idb, idb, types) >= 0, 1,
+assert_eq(spirv_build_type_table(p, n, types, idb * SPIRV_TYPE_REC) >= 0, 1,
   "the type table rebuilds from the emitted stream");
 var consts = fl_calloc(idb * SPIRV_CONST_REC);
-assert_eq(spirv_build_const_table(p, n, idb, idb, consts) >= 0, 1,
+assert_eq(spirv_build_const_table(p, n, consts, idb * SPIRV_CONST_REC) >= 0, 1,
   "and so does the constant table");
 var deco = fl_calloc(idb * SPIRV_DECO_REC);
-assert_eq(spirv_build_decoration_table(p, n, idb, idb, deco) >= 0, 1,
+assert_eq(spirv_build_decoration_table(p, n, deco, idb * SPIRV_DECO_REC) >= 0, 1,
   "and the decoration table");
 
 fl_free(p);
 spv_free(s2);
 
 # ================================================================
+test_group("builder memory");
+
+# A builder gives back everything it took. Its two interning caches used to come
+# from alloc(), which frees nothing, so each kernel built left them behind.
+var sw = spv_new();
+build_invert(sw);
+spv_free(sw);
+# fl_live_count sees only blocks allocated in poison mode.
+fl_poison_enable();
+var used0 = alloc_used();
+var live0 = fl_live_count();
+var rounds = 0;
+while (rounds < 50) {
+    var sr = spv_new();
+    build_invert(sr);
+    spv_free(sr);
+    rounds = rounds + 1;
+}
+assert_eq(alloc_used() - used0, 0, "fifty builders leave nothing on the bump heap");
+assert_eq(fl_live_count() - live0, 0, "and no block of the free list");
+
+# Out of memory at any point, a builder refuses rather than emitting a module
+# with a type missing or declared twice. Serve n allocations, refuse the next, and
+# raise n until the module comes out. Two rounds: one where every later
+# allocation is refused as well, one where they are served.
+#
+# With `more` = 1 the module also declares 20 constants, past the 16 records the
+# interning table starts with, so that the table's own growth is refused in its turn.
+fn build_counted(s, more) {
+    build_invert(s);
+    var last = 0;
+    var i = 0;
+    while (i < more * 20) {
+        last = spv_const(s, spv_type_int(s, 32, 0), 1000 + i);
+        i = i + 1;
+    }
+    return last;
+}
+fn refused_until_whole(only, more) {
+    store64(outp, 0);
+    var sw0 = spv_new();
+    build_counted(sw0, more);
+    var whole = spv_finish(sw0, outp);
+    fl_free(load64(outp));
+    spv_free(sw0);
+    var k = 0;
+    while (k < 500) {
+        store64(outp, 0);
+        gpu_refuse_alloc(k, only);
+        var so = spv_new();
+        var no = 0;
+        if (so != 0) {
+            build_counted(so, more);
+            no = spv_finish(so, outp);
+        }
+        fl_fail_after(0 - 1);
+        spv_free(so);
+        if (no != 0) {
+            assert_eq(no, whole, "with enough memory the module is the same length as before");
+            fl_free(load64(outp));
+            return k;
+        }
+        k = k + 1;
+    }
+    return 0 - 1;
+}
+var all_later = refused_until_whole(0, 0);
+var just_one = refused_until_whole(1, 0);
+assert_eq(all_later > 20, 1, "a module needs more than twenty allocations");
+assert_eq(just_one, all_later, "and refusing any single one of them refuses the module");
+var all_later20 = refused_until_whole(0, 1);
+var just_one20 = refused_until_whole(1, 1);
+assert_eq(all_later20 > all_later + 20, 1, "twenty more constants take more than twenty more: the table grew");
+assert_eq(just_one20, all_later20, "and refusing any single one of those refuses the module too");
+# The preamble starts with room for 256 words. An entry point whose name takes 276
+# has to grow it in the middle of the name.
+var long_name = fl_calloc(1104);
+memset(long_name, 110, 1100);
+entry_name = long_name;
+var all_laterl = refused_until_whole(0, 0);
+var just_onel = refused_until_whole(1, 0);
+assert_eq(all_laterl, all_later + 1, "an entry point with a long name takes one allocation more");
+assert_eq(just_onel, all_laterl, "and refusing that one refuses the module too");
+# The interface ids are written after the name, one word each. A name of 964
+# characters ends at word 256, so the first id is the word that needs the room.
+# OpExecutionMode, the 6 words that follow the ids, is not part of that count.
+store8(long_name + 964, 0);
+var sf = spv_new();
+spv_preamble(sf, long_name, 64, 1, 1, 1, 0, 0);
+assert_eq(_sv_buf_len(load64(sf)) - 6, 256, "a name of 964 characters ends where the first 256 words do");
+spv_free(sf);
+var all_lateri = refused_until_whole(0, 0);
+var just_onei = refused_until_whole(1, 0);
+entry_name = "main";
+fl_free(long_name);
+assert_eq(all_lateri, all_later + 1, "an interface id past those words takes one allocation more");
+assert_eq(just_onei, all_lateri, "and refusing that one refuses the module too");
+assert_eq(fl_live_count() - live0, 0, "none of which leaves a block behind");
+assert_eq(fl_poison_violations(), 0, "or frees one twice");
+fl_poison_disable();
+
+# ================================================================
 test_group("spirv on hardware");
 
 # HW_N: the assertions below that need a GPU context (tests/gpu_hw.cyr).
 var HW_N = 8;
-var ctx = gpu_context_new_amd(err);
+var ctx = gpu_hw_open(err);
 if (ctx == 0) {
     assert_eq(load64(err) < 0, 1, "with no GPU, context creation reports an error");
     gpu_hw_skipped(HW_N);
@@ -218,9 +321,9 @@ if (ctx != 0) {
     var spv = load64(outp);
 
     # THE assertion this whole module exists for: mabda compiles ranga's
-    # emitted SPIR-V all the way down to GFX9 machine code.
+    # emitted SPIR-V all the way down to the card's machine code.
     var shmod = gpu_shader_module_create_spirv(m, spv, n3);
-    assert_eq(shmod != 0, 1, "mabda compiles the emitted SPIR-V to GFX9");
+    assert_eq(shmod != 0, 1, "mabda compiles the emitted SPIR-V");
 
     if (shmod != 0) {
         var N = 256;

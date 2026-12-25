@@ -56,8 +56,8 @@ var RG_GPU_ERR_NO_ADAPTER    = 0 - 1;
 var RG_GPU_ERR_DEVICE_REQUEST = 0 - 2;
 var RG_GPU_ERR_BUFFER_OP     = 0 - 3;
 # Beyond Rust's three variants. Rust had no notion of an operation the backend
-# cannot run, because wgpu ran all fourteen; mabda's native path cannot lower
-# four of them, and reporting that distinctly beats folding it into BufferOp.
+# cannot run, because wgpu ran all fourteen; ranga has no kernel for three of
+# them, and reporting that distinctly beats folding it into BufferOp.
 var RG_GPU_ERR_FORMAT        = 0 - 4;
 var RG_GPU_ERR_UNSUPPORTED   = 0 - 5;
 
@@ -144,26 +144,28 @@ fn gpu_context_has_adapter_name(c) {
 fn gpu_context_backend_name(c) { return load64(c + 40); }
 
 # Whether ranga's compute operations can run on this context: 1 on the native
-# AMD backend, 0 on every other backend and on a null context.
+# AMD and native NVIDIA backends, 0 on every other backend and on a null context.
 #
-# ⚠ AN ALLOWLIST, NOT A DENYLIST (ADR 005). ranga's kernels are SPIR-V, and in
-# mabda 4.2.0 only the native AMD backend compiles SPIR-V. The others either
-# cannot run it or do worse than refuse it:
-#   * NVIDIA takes precompiled SM75 SASS; its SPIR-V→SASS compiler (mabda N9)
-#     is unshipped. `gpu_shader_module_create_spirv` does not refuse SPIR-V
-#     there: it uploads the words verbatim, the GPU executes them as machine
-#     code, and nouveau kills the channel (Xid 13, measured on a GTX 1660 SUPER).
-#   * wgpu's context-level dispatch slot returns GPU_ERR_OTHER unconditionally.
-#   * Intel is a reserved kind with no backend behind it.
-# A backend that is not known to compile SPIR-V does not get any. Buffers are
-# unaffected: upload and download work on NVIDIA and need no guard.
+# ⚠ AN ALLOWLIST, NOT A DENYLIST (ADR 005). ranga's kernels are SPIR-V, and a
+# backend is listed once mabda compiles them there and a hardware suite passes:
+#   * native AMD compiles SPIR-V to GFX9;
+#   * native NVIDIA compiles it to SM75 SASS since mabda 4.4.0. On mabda 4.2.0
+#     the same call uploaded the SPIR-V words as machine code and nouveau killed
+#     the channel, so do not pair this file with a mabda older than 4.4.0.
+# Not listed:
+#   * wgpu. mabda dispatches there since 4.3.1, but nothing in ranga has run on
+#     it, and `_gp_bind` packs native (handle, VA) pairs;
+#   * Intel, a reserved kind with no backend behind it.
+# Buffers are unaffected: upload and download need no guard.
 #
 # A consumer can ask this before choosing the GPU, rather than finding out from
 # RG_GPU_ERR_UNSUPPORTED on its first operation.
 #must_use
 fn gpu_context_supports_compute(c) {
     if (c == 0) { return 0; }
-    if (backend_kind(gpu_ctx_backend(load64(c))) == BACKEND_KIND_AMD) { return 1; }
+    var kind = backend_kind(gpu_ctx_backend(load64(c)));
+    if (kind == BACKEND_KIND_AMD) { return 1; }
+    if (kind == BACKEND_KIND_NVIDIA) { return 1; }
     return 0;
 }
 
@@ -197,7 +199,11 @@ fn _gc_wrap(t, v, owns, err_out) {
     var mctx = v;
     if (mctx == 0) { store64(err_out, RG_GPU_ERR_NO_ADAPTER); return 0; }
     var c = fl_calloc(_GC_SIZE);
-    if (c == 0) { store64(err_out, RG_GPU_ERR_DEVICE_REQUEST); return 0; }
+    if (c == 0) {
+        if (owns == 1) { gpu_context_release(mctx); }
+        store64(err_out, RG_GPU_ERR_DEVICE_REQUEST);
+        return 0;
+    }
     store64(c, mctx);
     # ⚠ device/queue are cached ONLY for the wgpu path. On a native context
     # these offsets hold a GEM handle and a fixed VA, not a device and queue —
@@ -212,7 +218,12 @@ fn _gc_wrap(t, v, owns, err_out) {
     store64(c + 32, "unknown");
     store64(c + 40, _gc_backend_label(backend_kind(gpu_ctx_backend(mctx))));
     store64(c + 48, owns);
-    store64(c + 56, vec_new());
+    store64(c + 56, _gc_cache_new());
+    if (load64(c + 24) == 0 || load64(c + 56) == 0) {
+        gpu_context_free(c);
+        store64(err_out, RG_GPU_ERR_DEVICE_REQUEST);
+        return 0;
+    }
     store64(err_out, RG_GPU_ERR_NONE);
     return c;
 }
@@ -265,6 +276,7 @@ fn gpu_context_free(c) {
             gpu_shader_module_release(load64(c), vec_get(sc, si));
             si = si + 2;
         }
+        vec_free_a(fl_allocator(), sc);
     }
     _gc_cache_free(load64(c + 24));
     if (load64(c + 48) == 1) { gpu_context_release(load64(c)); }
@@ -282,8 +294,11 @@ fn gpu_context_free(c) {
 # mabda's u64-keyed cache API, not because the lookup was hot.
 var _GC_CACHE_STRIDE = 16;
 
+# Both caches come from the freelist, so gpu_context_free gives them back.
+# vec_new's memory comes from alloc(), which frees nothing: up to 2.4.0 every
+# context left both vecs behind.
 #must_use
-fn _gc_cache_new() { return vec_new(); }
+fn _gc_cache_new() { return vec_new_a(fl_allocator()); }
 
 fn _gc_cache_free(cache) {
     if (cache == 0) { return RG_ERR_NONE; }
@@ -294,6 +309,7 @@ fn _gc_cache_free(cache) {
         fl_free(e);
         i = i + 1;
     }
+    vec_free_a(fl_allocator(), cache);
     return RG_ERR_NONE;
 }
 
@@ -313,7 +329,7 @@ fn _gc_cache_put(cache, name, pipeline) {
     if (e == 0) { return RG_ERR_ALLOCATION; }
     store64(e, name);
     store64(e + 8, pipeline);
-    vec_push(cache, e);
+    if (vec_push_a(fl_allocator(), cache, e) != 0) { fl_free(e); return RG_ERR_ALLOCATION; }
     return RG_ERR_NONE;
 }
 

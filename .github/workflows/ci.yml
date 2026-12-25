@@ -29,18 +29,22 @@ jobs:
           set -e
           CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | head -1 | sed 's/cyrius = "\(.*\)"/\1/')"
           echo "Installing Cyrius $CYRIUS_VERSION"
-          curl -sSf https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh | \
-            CYRIUS_VERSION="$CYRIUS_VERSION" sh
+          # Download, then run. In `curl … | sh` a failed download is an empty script,
+          # which succeeds, and the next step finds no `cyrius`.
+          curl -sSf --retry 5 --retry-all-errors -o "$RUNNER_TEMP/install.sh" \
+            https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh
+          CYRIUS_VERSION="$CYRIUS_VERSION" sh "$RUNNER_TEMP/install.sh"
           echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
 
       - name: Resolve dependencies
         # ⚠ ALL FEATURES, not the default set. `cyrius test` auto-discovers
         # every tests/*.tcyr, and the spectral / hwaccel / gpu suites include
         # lib/prakash.cyr, lib/ai-hwaccel.cyr and lib/mabda.cyr respectively.
-        # A bare `cyrius deps` never vendors those, so the suites fail to
-        # compile — the features are off by DEFAULT for consumers, but the repo
-        # tests all of them.
-        run: cyrius deps --features spectral,hwaccel,gpu
+        # hisab is a test-only dependency: tests/hisab_names.tcyr includes
+        # lib/hisab.cyr. A bare `cyrius deps` never vendors those, so the suites
+        # fail to compile — the features are off by DEFAULT for consumers, but the
+        # repo tests all of them.
+        run: cyrius deps --features spectral,hwaccel,gpu,hisab
 
       - name: Build
         run: |
@@ -54,10 +58,11 @@ jobs:
         # stub didn't exist (Issue 1) and also wouldn't ever exercise
         # tests/${proj}.tcyr.
         #
-        # The GPU suites gate their hardware assertions on an AMD context
-        # actually opening, so they pass on a runner with no GPU. What still runs
-        # there is the SPIR-V emitter, the error mapping, the stubs and every
-        # guard that is decided before the context is touched. Each gated section
+        # The GPU suites gate their hardware assertions on an AMD or NVIDIA
+        # context actually opening, so they pass on a runner with no GPU. What
+        # still runs there is the SPIR-V emitter, mabda's compile of every kernel
+        # for both cards, the error mapping, the stubs and every guard that is
+        # decided before the context is touched. Each gated section
         # prints "SKIPPED: N hardware assertions" (tests/gpu_hw.cyr), so this log
         # shows how much did not run; on a GPU host the count is asserted.
         run: cyrius test
@@ -69,7 +74,7 @@ jobs:
         # One call, gated on the exit status. Since cyrius 6.6.5 `lint` takes
         # 1..N files, `--strict` exits non-zero on any warning, and
         # `--strict-deferrals` does the same on any untracked deferral (both
-        # checked at the 6.7.18 pin: exit 2, against 0 for the plain form).
+        # checked at the 6.7.24 pin: exit 2, against 0 for the plain form).
         # This replaced a per-file loop that parsed the printed totals. The loop
         # dated from when `lint` took ONE path and ALWAYS exited 0, which made the
         # original `cyrius lint src/*.cyr tests/*.tcyr` a gate that lint only

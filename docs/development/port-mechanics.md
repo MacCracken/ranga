@@ -299,7 +299,7 @@ trusts the test, rather than checking the hex.
 
 **Put the loop inside the asm block, and let the assembler compute the
 branches.** A per-iteration function call costs more than the vectorisation
-saves, since Cyrius does not inline. But do not hand-count a `rel8`
+saves, and a function with an asm body is never inlined. But do not hand-count a `rel8`
 displacement: write the whole loop to a `.s` file, run `as` + `objdump`, and
 copy the bytes out — the branch offsets come back computed and correct
 (`0x3b` forward and `0xc5` backward for the luma kernel). Hand-counting is how
@@ -311,13 +311,29 @@ performance pass, the 2.33x came from *reusing already-proven primitives*
 invariant* — neither needed a byte of new assembly. Only the third was a genuine
 new kernel. Check for those two before opening an editor on hex.
 
-### Hot loops must be written flat — helper calls are real calls
+### Hot loops: mark the helpers `#inline`, or write them flat
 
-Cyrius leaves general function inlining **off by default** (`_INLINE_OK`, a
-compiler-internal default-0 a consumer cannot switch on). The readable factoring
-that is right for module surface is wrong on a per-pixel or per-tap path.
-Measured by rewriting the separable blur passes to do their f32 arithmetic
-inline rather than through `_fk_fma` / `_fk_u8_to_f32`:
+Without a mark, a helper call is a real call: Cyrius leaves general function inlining
+**off by default** (`_INLINE_OK`, a compiler-internal default-0 a consumer cannot
+switch on). The readable factoring that is right for module surface is wrong on a
+per-pixel or per-tap path, unless the helper asks to be inlined.
+
+**Since cyrius 6.7.23, `#inline` takes a helper of up to 6 parameters and 64 tokens,**
+with `if`, early returns and locals. It refuses loops and asm bodies, and says so with a
+warning. 2.5.0 marked the f32 helpers of `error.cyr`, `composite.cyr`, `filter_point.cyr`
+and `histogram.cyr`: `fade`, `dissolve`, the angled and radial gradients and `auto_levels`
+took half the CPU time, at the same output (the table is in the 2.5.0 CHANGELOG). Older
+compilers take 14 of the 26 marks. For the other 12 they call the helper and warn, so the
+output does not depend on it.
+
+One trap: an inlined body brings its locals into the caller, and they compete with a hot
+loop there for registers. Inlining the cast into `levels`, which needs it 256 times to
+build a table, slowed the per-pixel loop below it by a quarter. The loop now lives in a
+function of its own (`curves`). Measure the whole function, not the helper.
+
+Before cyrius 6.5.63, which brought `#inline`, the only way was to write the loop flat.
+Measured then, by rewriting the separable blur passes to do their f32 arithmetic inline
+rather than through `_fk_fma` / `_fk_u8_to_f32`:
 
 | | before | after | speedup |
 |---|---:|---:|---:|
@@ -355,22 +371,24 @@ those 255 boundaries covers every f32 in [0, 1].
 
 ### Check the allocator before blaming your own code
 
-`fl_calloc` zeroes byte-at-a-time on top of an `mmap` the kernel already zeroed —
+`fl_calloc` zeroed byte-at-a-time on top of an `mmap` the kernel already zeroed —
 measured **10.9 ms vs 29.6 us** for an 8.3 MB frame, a 369x gap. That single
 stdlib detail was most of `crop` being 79.9x slower than Rust, and none of it
 was in ranga's code. Filed upstream as
-`2026-08-17-fl-calloc-byte-loop-over-already-zero-mmap.md`.
+`2026-08-17-fl-calloc-byte-loop-over-already-zero-mmap.md`, and fixed in cyrius 6.5.28.
 
 The lesson generalises: when a ported function is dramatically slower than its
 Rust original and the arithmetic looks equivalent, measure the primitives it
 sits on before rewriting the function.
 
-⚠ The consumer-side workaround (`rg_bv_uninit`) has a hazard that **cannot be
-tested**: large allocations come from fresh mmap, so an incorrect use still
-reads as zero in every test and only breaks once the allocator recycles. A
-mutation swapping `affine_transform` to the uninitialised path SURVIVED the full
-suite for exactly that reason. The comment on `rg_bv_uninit` is the only guard —
-treat it as review discipline, not a tested invariant.
+⚠ The consumer-side workaround (`rg_bv_uninit`) has a hazard that a plain test **does
+not see**: memory fresh from mmap reads as zero, so an incorrect use passes and breaks
+once the allocator hands back a used block. Up to 4 KB it always did that, and since cyrius
+6.7.22 it does up to 256 KB, a 256×256 RGBA image. A larger block, such as a 1080p frame,
+still comes from the kernel as zeros. **`fl_poison_enable()` shows it at any size:** new
+blocks are filled with 0xA5. A mutation swapping `affine_transform` to the uninitialised
+path survived the full suite without it and fails with it. `transform.tcyr`, `convert.tcyr`
+and `filter_kernel.tcyr` turn it on, since 2.5.0, and so does the fuzz run.
 
 ### Prove a vector path actually runs
 

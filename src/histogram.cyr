@@ -128,10 +128,13 @@ fn hist_free(h) {
 # `f32_from(3.0) * r` with r = 2.0 yields 0, not 6). Same reason color.cyr routes
 # its Oklab matrices through `_rg_f32_dot3`. See port-mechanics.md §3.
 #must_use
+#inline
 fn _hist_f32_mul(a: f32, b: f32) { return a * b; }
 #must_use
+#inline
 fn _hist_f32_div(a: f32, b: f32) { return a / b; }
 #must_use
+#inline
 fn _hist_f32_sub(a: f32, b: f32) { return a - b; }
 
 var _HIST_F32_ZERO = f32_from(0);
@@ -141,17 +144,16 @@ var _HIST_F32_255  = f32_from(255.0);
 # Rust's `n as f32` for a byte. Both hops are exact: every u8 is exact in f64,
 # and every integer below 2^24 is exact in f32.
 #must_use
+#inline
 fn _hist_u8_to_f32(n) {
     return f32_from(f64_from(n));
 }
 
 # Rust's `x.clamp(0.0, 255.0) as u8`. `as` TRUNCATES toward zero, so any
-# round-half-up term has to be added by the caller before this. error.cyr's
-# `_rg_f32_sat_u8` is the same cast. This one clamps through ganita first.
+# round-half-up term has to be added by the caller before this.
 #must_use
-fn _hist_f32_to_u8(x) {
-    return f64_to(f32_to(ganita_f32_clamp(x, _HIST_F32_ZERO, _HIST_F32_255)));
-}
+#inline
+fn _hist_f32_to_u8(x) { return _rg_f32_sat_u8(x); }
 
 # BT.601 luminance in integer form, exactly as the Rust writes it.
 #
@@ -162,6 +164,7 @@ fn _hist_f32_to_u8(x) {
 # because the original has it and because it is the only thing standing between
 # a future coefficient change and an out-of-bounds LUT index.
 #must_use
+#inline
 fn _hist_lum601(r, g, b) {
     return (77 * r + 150 * g + 29 * b) >> 8;
 }

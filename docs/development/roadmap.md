@@ -8,8 +8,8 @@
 
 ## Where things stand
 
-The port shipped as **2.0.0** and is at **2.4.0** on cyrius 6.7.18. The 2026-11-02 review
-of all 303 public Rust items, updated through 2.4.0, finds:
+The port shipped as **2.0.0** and is at **2.5.0** on cyrius 6.7.24. The 2026-11-02 review
+of all 303 public Rust items, updated through 2.5.0, finds:
 
 - 225 at parity;
 - 21 improved on Rust: the three blurs (2.3.1), `bilateral` (2.3.2), `from_cube` and
@@ -33,11 +33,14 @@ had already shown that none of these divergences came from the toolchain bumps.
 left open apart from NVIDIA (below). The port now has Rust's 8 fuzz targets in CI under
 allocator redzones, its 31 properties, its integration, edge-case and Photoshop tests,
 golden vectors that capture the oracle's Rust outputs in `tests/`, and all 134 of its
-benchmarks. Five GPU benchmarks print `MISSING`, because their operations are not
+benchmarks. Four GPU benchmarks print `MISSING`, because their operations are not
 ported yet (2.5.x). The blurs (ADR 003) and `bilateral` (ADR 004) no longer reproduce
-Rust's darkening. **2.3.3 closed the milestone:** NVIDIA contexts are guarded
-(ADR 005) and tested on real hardware. Still missing: examples, and any Cyrius
-consumer.
+Rust's darkening. **2.3.3 closed the milestone:** NVIDIA contexts were guarded
+(ADR 005) and tested on real hardware.
+
+**2.5.0 opened milestone 2.5.x, "GPU".** mabda compiles ranga's SPIR-V for NVIDIA since
+its 4.4.0, so the guard is lifted there, and `gpu_resize` runs bilinear and bicubic. Two
+Cyrius projects depend on ranga now: selah and soorat. Still missing: examples.
 
 Several of the original 2.0.0 criteria were never met, and they are carried below.
 
@@ -72,8 +75,8 @@ settled two of the three items it left:
   rounding ([ADR 003](../adr/003-blur-keeps-an-f32-intermediate-and-rounds-once.md)).
   `fuzz_blur` now asserts that a uniform image survives exactly.
 - Rust's 26 GPU benchmarks are `tests/gpu.bcyr`. They run on the AMD dev host and are
-  recorded in `bench-history.csv`. Five print `MISSING`: blend, blur, noise, bilinear
-  resize and `GpuChain` (2.5.x).
+  recorded in `bench-history.csv`. Five printed `MISSING`: blend, blur, noise, bilinear
+  resize and `GpuChain` (four since 2.5.0, which ported bilinear resize).
 
 2.3.2 rounded `bilateral` the same way
 ([ADR 004](../adr/004-bilateral-rounds-its-weighted-mean.md)). It also ran the GPU
@@ -85,8 +88,8 @@ SM75) on nouveau and NVK, which is exactly what mabda's NVIDIA backend targets:
 - **Not working:** every compute dispatch. mabda 4.2.0's NVIDIA backend takes
   precompiled SM75 SASS (its SPIR-V→SASS compiler is mabda phase N9, not shipped)
   and binds one output buffer.
-- **Harmful today:** ranga's SPIR-V is uploaded verbatim and executed as machine
-  code, and nouveau kills the channel (`Xid:13 … Out Of Range Register`).
+- **Harmful then:** ranga's SPIR-V was uploaded verbatim and executed as machine
+  code, and nouveau killed the channel (`Xid:13 … Out Of Range Register`).
 
 2.3.3 closed what was left:
 
@@ -95,7 +98,7 @@ SM75) on nouveau and NVK, which is exactly what mabda's NVIDIA backend targets:
       the native AMD backend, an allowlist. `_gp_kernel` checks
       `gpu_context_supports_compute` before it emits SPIR-V or creates a module, so
       on NVIDIA or wgpu every operation returns `RG_GPU_ERR_UNSUPPORTED` with nothing
-      uploaded.
+      uploaded. (2.5.0 added native NVIDIA to the list.)
 - [x] **(S) An NVIDIA-gated test.** `tests/gpu_nvidia.tcyr` opens
       `gpu_context_new_nvidia`, round-trips a buffer and checks that all eleven
       native operations are refused. It also checks that the shader cache is still
@@ -105,17 +108,11 @@ SM75) on nouveau and NVK, which is exactly what mabda's NVIDIA backend targets:
       the geometry checks in `gpu_pipeline.tcyr`, now record a failed step as a
       failed assertion and read poison in its place. With every dispatch forced to
       fail, both suites run to their summary, where 2.3.2's segfaulted.
-- **Blocked upstream in mabda,** filed 2026-11-02 in mabda's
-  `docs/development/issues/` and still open at 4.2.0:
-  - `2026-11-02-n9-spirv-to-sass-compiler-request.md`: the SPIR-V→SASS compiler;
-  - `2026-11-02-compute-dispatch-bindings-differ-amd-nvidia.md`: NVIDIA reads
-    `gpu_compute_dispatch`'s `bp` as one buffer, AMD as a binding array;
-  - `2026-11-02-nvidia-shader-module-create-ignores-source-kind.md`: SPIR-V is
-    accepted as SASS instead of being refused.
-
-  When the first two land, lift the guard for NVIDIA (ADR 005's follow-up). Flip
-  `gpu_nvidia.tcyr`'s refused rows to the AMD suites' values, and run the GPU suites
-  on `chew`.
+- [x] **Lift the guard for NVIDIA.** It waited for mabda, which has fixed all three
+      issues filed there on 2026-11-02: the SPIR-V→SASS compiler, one binding array for
+      both backends, and a refusal of source it can't run. **Done in 2.5.0,** which also
+      flipped `gpu_nvidia.tcyr`'s refused rows to the AMD suites' values. What is left
+      is to run the GPU suites on `chew`; [`state.md`](state.md#tests) has the commands.
 
 **Done when** NVIDIA contexts are guarded and tested on `chew`. **Met in 2.3.3.**
 
@@ -156,18 +153,24 @@ ported or given an ADR. **Met in 2.4.0.**
 ## 2.5.x — GPU
 
 See [architecture note 001](../architecture/001-mabda-native-gpu-constraints.md) for
-what mabda 4.2.0 accepts.
+what mabda 4.5.4 accepts.
 
 - [ ] **Decide the wgpu story first.** ranga carries all 21 WGSL sources and dispatches
-      none of them, and mabda's context-aware wgpu dispatch is a stub, so every op
-      fails on wgpu. Either:
-      - wire the WGSL through mabda's `compute_dispatch(device, queue, …)`, selected
-        on `backend_kind`, which needs a C-launcher test harness (L); or
+      none of them, so every op is refused on wgpu. mabda no longer stands in the way: its
+      context-aware `gpu_compute_dispatch` works on wgpu since 4.3.1, for WGSL and for
+      SPIR-V, with the binding array ranga already builds. Either:
+      - add wgpu to `gpu_context_supports_compute` and send it the WGSL or the SPIR-V,
+        which needs a C-launcher test harness (L); or
       - stop claiming a fallback in the README, CHANGELOG, guides and source comments
         (S).
+
+      The first also has to close two leaks that nothing in ranga reaches today: a pipeline
+      that cannot be recorded for lack of memory is lost in `_gc_pipeline_with_layout`, and
+      one that cannot be cached is made again on every call (`_gc_get_or_create`).
 - [ ] **(S) Round half to even** when packing, to match WGSL `round`. `gpu_fade` and
-      `gpu_dissolve` are off by one at exact halves. Use `OpSelect`, which mabda 4.1.0
-      can now lower, and add odd-byte test inputs.
+      `gpu_dissolve` are off by one at exact halves. Use `OpSelect`, whose compares all
+      lower since mabda 4.4.0, and add odd-byte test inputs. The bilinear resize packs
+      the same way.
 - [ ] **(S) Geometry ops:**
       - dispatch in 2D (16×16, guarded by `_gk_guard_open2`), which removes the
         65,535-group ceiling that makes 4096² fail;
@@ -186,22 +189,24 @@ what mabda 4.2.0 accepts.
       - mabda 4.1.0 lowers loops and phi, so add loop/phi helpers to `gpu_spirv.cyr`
         and port `build_gaussian_kernel`;
       - until then, radius 0 should return a clone, as Rust did (S).
-- [ ] **(M) Bilinear `gpu_resize`.** The module exceeds the 256-id cap (reason code
-      -25); register pressure is not the cause. Split it into two separable passes, or
-      reduce the ids. Re-pin the test on the reason code.
+- [x] **(M) Bilinear `gpu_resize`.** mabda 4.4.0 stopped counting its own values against
+      the 256-id cap, so the kernel compiles as written. **Done in 2.5.0,** for
+      `SF_BILINEAR` and, as Rust's shader did, for `SF_BICUBIC`.
 - [ ] **(M–L) Native `gpu_blend`:** one kernel per mode, so each fits the id cap.
-      `OpFDiv` and `OpSelect` are now available, and the nested ifs need flattening.
+      `OpFDiv` and `OpSelect` are available, and ifs nest up to 8 deep since mabda 4.4.0,
+      so nothing needs flattening.
 - [ ] **(S) Retire pre-4.1.0 workarounds:** host-side reciprocals, the `count > idx`
-      operand swap and the underflow conjunction.
+      operand swap and the underflow conjunction, and with them the two-condition guard
+      written without nesting (`_gk_guard_open2`).
 - [ ] **(S–M) Adapter name,** from `wgpu_adapter_get_info` on wgpu, or
       `native_amdgpu_query_dev_info` natively.
-- [ ] **(S) Leaks:**
-      - the context's cache vecs are never freed;
-      - `gpu_buffer_upload` leaks the handle when a later allocation fails.
-- **Blocked upstream in mabda:**
+- [x] **(S) Leaks,** all closed in 2.5.0:
+      - the context's cache vecs were never freed;
+      - `gpu_buffer_upload` leaked the handle when a later allocation failed;
+      - a context that could not be wrapped for lack of memory stayed open.
+- **Blocked upstream in mabda** (checked at 4.5.4):
   - `gpu_noise_gaussian`: no Log, Sin or Cos in the GLSL.std.450 lowering;
-  - async readback: no API;
-  - nested selections.
+  - async readback: no API.
 
 **Done when:**
 - all 14 operations run natively;
@@ -212,30 +217,31 @@ what mabda 4.2.0 accepts.
 
 The baseline is the same-session comparison of all 108 CPU benchmarks in
 [`benchmarks-rust-v-cyrius.md`](../benchmarks-rust-v-cyrius.md) (median 7.9× slower
-than Rust; 2.3.0 with the blur rows re-measured at 2.3.1). Ratios below are from that
-run.
+than Rust; 2.3.0 with the blur rows re-measured at 2.3.1). The ratios to Rust below are
+from that run. 2.5.0 is faster than that throughout (its
+[section there](../benchmarks-rust-v-cyrius.md#since-250)), but has not been compared with
+Rust: that needs both sides on a quiet machine.
 
-- [ ] **(S–M) `memcpy` and `memset` are byte loops** in the 6.7.18 stdlib (the x86
-      `rep movsb` path was removed for aarch64's sake). That is most of
-      `buffer_pool_acquire_release` (127×), `crop` (53×), `flip_vertical` (32×),
-      `flip_horizontal` (18×) and `fill_solid` (18.5×). Filed upstream as
-      `cyrius/docs/development/issues/2026-11-02-memcpy-memset-byte-loops-dominate-frame-copies.md`
-      (8-byte chunks measured 6.5× faster for copy and 6.9× for fill on a 1080p
-      frame). Meanwhile, use a word-at-a-time copy and fill in ranga's hot paths.
-      - **It is also the whole cost of a GPU call.** mabda's native
-        `gpu_buffer_write` and `gpu_buffer_read` are each one stdlib `memcpy`, so a
-        1080p GPU operation spends about 30 ms copying 16 MB at about 530 MB/s. Rust's
-        wgpu path does the same operation in 2.4–3 ms on the same iGPU. The fix is
-        upstream: filed in mabda as
-        `docs/development/issues/2026-11-02-native-buffer-copies-are-byte-loops.md`,
-        which asks for a wide copy or a buffer-map API. A `GpuChain` that keeps buffers
-        resident would avoid most of the copies (2.5.x).
-- [ ] **(S–M) Inline the per-byte f32 helper calls** in `fade` (57×), `dissolve`
-      (50×), the angled and radial gradients (37–42×), `vibrance` (27×),
-      `color_balance` (21×), `channel_mixer` and `contrast` (16–17×), as was done for
-      the blurs in 2.0.x. Cyrius does not inline.
-- [ ] **(S) `equalize` (31×) and `auto_levels` (41×):** inline the helper calls in the
-      f32 apply pass. This is call overhead, not a SIMD gap.
+- [x] **(S–M) `memcpy` and `memset` were byte loops** in the stdlib through 6.7.18.
+      cyrius 6.7.19 moves 8 bytes at a time, so ranga needs no copy of its own. At 2.5.0,
+      against 2.4.0: `buffer_pool_acquire_release` takes 10.5× less CPU time,
+      `flip_vertical` 5.6× and `crop` 3.6×.
+      - **It was also most of the cost of a GPU call,** which copies the frame in and out.
+        `gpu_invert` at 1080p took 59 ms and takes 8 ms, on a busy host. Rust's wgpu path
+        took 2.4 to 3 ms on the same iGPU when it was quiet. mabda 4.3.0 also has
+        `gpu_buffer_map`, which would save one copy each way; a `GpuChain` that keeps
+        buffers resident would avoid most of them (2.5.x).
+      - `flip_horizontal` called it for the four bytes of every pixel. It moves a word
+        now, for 3.8×.
+- [ ] **(S) `fill_solid` (18.5×)** stores pixel by pixel, so the new `memset` helps it only
+      for a gray. It takes 1.2× less than at 2.4.0.
+- [x] **(S–M) Inline the per-byte f32 helper calls.** The helpers carry `#inline` since
+      2.5.0. cyrius 6.7.18 takes 14 of the 26, and 6.7.23 and later take all. With the
+      toolchain's own gain, against 2.4.0:
+      `fade` 7.9× less CPU time, `dissolve` 6.3×, the angled and radial gradients 6.5× and
+      6.0×, `vibrance` 3.5×, `channel_mixer` 2.4×, `contrast` 2.0× and `color_balance`
+      1.7×.
+- [x] **(S) `equalize` and `auto_levels`:** the same, 5.3× and 7.2×.
 - [ ] **(M) A vector kernel for the YUV inverses** (37×) and `nv12_to_rgba` (52×). Rust
       has SSE2 at 8 pixels per iteration; these have had a loop hoist only.
 - [ ] **(M) f32 SIMD for `contrast` and `saturation`.**
@@ -245,12 +251,12 @@ run.
       intermediate. Rust auto-vectorises the passes.
 - [ ] **(L) 256-bit AVX2,** cyrius-port-plan §3 item 4. It comes after all of the
       above.
-- Upstream, not ranga: prakash's `color_rendering_index` takes 310 µs against Rust's
-  0.84 µs (367×).
+- Upstream, not ranga: prakash's `color_rendering_index` took 310 µs against Rust's
+  0.84 µs (367×). prakash 2.16.0 on cyrius 6.7.24 takes 0.78 of the time it did.
 
 **Done when:** the items above are done and re-measured, both sides, on a quiet machine.
 (The old criterion, "the blurs and the histogram ops are no longer the worst ratios",
-no longer describes the table: on Rust's workloads the worst are the byte-loop and
+no longer described the table: on Rust's workloads the worst were the byte-loop and
 helper-call items above.)
 
 ## 2.7.x — Docs, examples, audit, consumers
@@ -263,14 +269,16 @@ helper-call items above.)
       - `docs/architecture/overview.md`, which still describes wgpu and
         `hwaccel::should_use_gpu`;
       - the README's GPU claims;
-      - `threat-model.md`.
+      - `threat-model.md`;
+      - `CONTRIBUTING.md`, `SECURITY.md` (its table of supported versions still names
+        0.20.x) and `migration-guide.md`.
 - [ ] **(L) Security audit** (`docs/audit/YYYY-MM-DD-audit.md`): the ICC parser, the
       raw-offset buffer accessors and the size arithmetic. Do it after the fuzz harness
       lands.
-- [ ] **(L, outside this repo) A first Cyrius consumer.** The four named candidates
-      (rasa, tazama, aethersafta, soorat) are all still Rust crates on ranga 0.20.5,
-      0.29 or 1.x. aethersafta's compositor is the likeliest first port. The
-      alternative is to drop the criterion by decision.
+- [x] **(L, outside this repo) A first Cyrius consumer.** selah 1.0.2 blends its
+      highlights with `blend_row`, and soorat 2.0.1 reads a `PixelBuffer` behind an
+      optional feature, both on ranga 2.4.0. aethersafta is still a Rust crate on the
+      Rust ranga.
 
 ## 2.x — Closing the port: retire `rust-old/`
 
@@ -282,7 +290,8 @@ deleting it deletes the oracle. **Capture what it knows into tests first.**
       checked into `tests/` (2.3).
 - [ ] All 8 fuzz targets in CI, and the security audit filed (2.3, 2.7).
 - [ ] All CPU benchmarks recorded against the frozen Rust series (2.3).
-- [ ] At least one Cyrius consumer green, or the criterion dropped by decision (2.7).
+- [x] At least one Cyrius consumer green (2.7): selah's annotation parity suite passes
+      with the 2.5.0 bundle.
 - [ ] Then delete `rust-old/`, with a CHANGELOG entry naming the
       `git checkout 1.0.1 -- rust-old/` recovery command.
 
@@ -295,10 +304,11 @@ first, for 6.6.9 → 6.7.18, is
 
 1. Move `cyrius` in `cyrius.cyml`. Move each dep tag to the newest release that pins
    the same toolchain line or an older one.
-2. Delete the lock and re-resolve:
-   `rm cyrius.lock && cyrius deps --features spectral,hwaccel,gpu`. Run with all
-   features, the way CI does. Re-resolving over an existing lock kept the stale commit
-   pins (seen at 6.6.20).
+2. Delete the lock and the vendored files, and re-resolve:
+   `rm -r lib cyrius.lock && cyrius deps --features spectral,hwaccel,gpu,hisab`. Run with
+   all features, the way CI does. Over an existing lock, 6.6.20 kept the stale commit pins
+   and 6.7.24 refuses. With only the lock deleted, files that no dependency needs any more
+   stay in `lib/` and in the new lock.
 3. Check that new stdlib and dep top-level names do not collide with `src/`. At 6.7.18,
    `bayan`'s `_TC_SIZE` broke `icc.cyr`. Also look for new
    `cyrius deps` notes about files outside the declared footprint.

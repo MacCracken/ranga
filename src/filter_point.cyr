@@ -39,6 +39,7 @@ fn _fp_validate_rgba8(buf) {
 # The comparisons are done in f64: the bounds are exact small integers so no
 # precision is lost, and the f64 comparison helpers are the well-trodden path.
 #must_use
+#inline
 fn _fp_f32_to_u8(v) {
     var d = f32_to(v);
     # NaN is the one value not equal to itself.
@@ -50,6 +51,7 @@ fn _fp_f32_to_u8(v) {
 
 # u8 -> f32 bits.
 #must_use
+#inline
 fn _fp_u8_to_f32(n) { return f32_from(f64_from(n)); }
 
 # BT.601 luminance in FLOAT form: 0.299 / 0.587 / 0.114. Distinct from the
@@ -57,6 +59,7 @@ fn _fp_u8_to_f32(n) { return f32_from(f64_from(n)); }
 # the Rust and must not be unified, because the integer form divides by 256 and
 # the float form does not.
 #must_use
+#inline
 fn _fp_luma_f32(r: f32, g: f32, b: f32) {
     # The coefficients must be bound to `: f32` locals before use. Written
     # inline as `f32_from(0.299) * r` the LEFT operand is a call result, which
@@ -72,6 +75,7 @@ fn _fp_luma_f32(r: f32, g: f32, b: f32) {
 # parameters are load-bearing — see port-mechanics.md; an untyped operand makes
 # `*` an integer multiply, silently.
 #must_use
+#inline
 fn _fp_f32_dot3(m0: f32, m1: f32, m2: f32, x: f32, y: f32, z: f32) {
     return m0 * x + m1 * y + m2 * z;
 }
@@ -79,6 +83,7 @@ fn _fp_f32_dot3(m0: f32, m1: f32, m2: f32, x: f32, y: f32, z: f32) {
 # Integer BT.601 luminance, exactly as grayscale_scalar and threshold write it.
 # 77 + 150 + 29 == 256, so `>> 8` is an exact divide by the coefficient sum.
 #must_use
+#inline
 fn _fp_luma_u8(r, g, b) {
     return (77 * r + 150 * g + 29 * b) >> 8;
 }
@@ -197,8 +202,8 @@ fn saturation(buf, factor) {
     var i = 0;
     while (i < n) {
         var q = p + i * 4;
-        # Inline: helper calls are real calls (Cyrius leaves general inlining
-        # off by default), and this runs per pixel.
+        # Written out rather than through _fp_u8_to_f32 and _fp_luma_f32, from
+        # before those were `#inline`.
         var r: f32 = f32_from(f64_from(load8(q)));
         var g: f32 = f32_from(f64_from(load8(q + 1)));
         var b: f32 = f32_from(f64_from(load8(q + 2)));
@@ -274,18 +279,9 @@ fn levels(buf, black, white, gamma) {
         i = i + 1;
     }
 
-    var p = pixel_buffer_data(buf);
-    var n = pixel_buffer_pixel_count(buf);
-    var j = 0;
-    while (j < n) {
-        var q = p + j * 4;
-        store8(q, load8(lut + load8(q)));
-        store8(q + 1, load8(lut + load8(q + 1)));
-        store8(q + 2, load8(lut + load8(q + 2)));
-        j = j + 1;
-    }
+    rc = curves(buf, lut);
     fl_free(lut);
-    return RG_ERR_NONE;
+    return rc;
 }
 
 # ── curves ────────
@@ -514,11 +510,21 @@ fn vibrance(buf, amount) {
     var i = 0;
     while (i < n) {
         var q = p + i * 4;
-        var r: f32 = _fp_u8_to_f32(load8(q));
-        var g: f32 = _fp_u8_to_f32(load8(q + 1));
-        var b: f32 = _fp_u8_to_f32(load8(q + 2));
-        var mx: f32 = ganita_f32_max(ganita_f32_max(r, g), b);
-        var mn: f32 = ganita_f32_min(ganita_f32_min(r, g), b);
+        var rb = load8(q);
+        var gb = load8(q + 1);
+        var bb = load8(q + 2);
+        var r: f32 = _fp_u8_to_f32(rb);
+        var g: f32 = _fp_u8_to_f32(gb);
+        var b: f32 = _fp_u8_to_f32(bb);
+        # The extremes of the bytes are the extremes of the f32s: u8 -> f32 is exact.
+        var mxb = rb;
+        if (gb > mxb) { mxb = gb; }
+        if (bb > mxb) { mxb = bb; }
+        var mnb = rb;
+        if (gb < mnb) { mnb = gb; }
+        if (bb < mnb) { mnb = bb; }
+        var mx: f32 = _fp_u8_to_f32(mxb);
+        var mn: f32 = _fp_u8_to_f32(mnb);
         # max == 0 means a black pixel: saturation is undefined, and Rust pins
         # it to 0 rather than dividing.
         var sat: f32 = f32_from(0);
