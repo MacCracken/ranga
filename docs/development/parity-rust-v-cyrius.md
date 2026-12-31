@@ -49,6 +49,12 @@
 > native NVIDIA computes as native AMD does (ADR 005's amendment), and the GPU leaks and
 > misreported failures listed under the GPU table are closed. The GPU table's statuses
 > describe both native backends.
+>
+> **Updated for 2.5.1.** `contrast`, `saturation`, `vibrance`, `color_balance`,
+> `channel_mixer`, `auto_white_balance`, `vignette` and `noise_gaussian` move from PARITY
+> to IMPROVED: they round to the nearest byte, where Rust drops the fraction
+> ([ADR 009](../adr/009-the-f32-filters-round-to-the-nearest-byte.md)). `unsharp_mask`,
+> IMPROVED before, does so too.
 
 ## How each item is classified
 
@@ -70,10 +76,10 @@ item is either ported or given an ADR. Nothing stays SUSPECT.
 | Area (Rust files) | Items | PARITY | IMPROVED | DIV-DOC | PARTIAL | MISSING | SUSPECT |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | error, lib, pixel, color, convert | 88 | 66 | 6 | 16 | 0 | 0 | 0 |
-| filter, transform, histogram | 73 | 60 | 10 | 3 | 0 | 0 | 0 |
+| filter, transform, histogram | 73 | 52 | 18 | 3 | 0 | 0 | 0 |
 | composite, blend, icc, spectral, hwaccel | 70 | 60 | 5 | 5 | 0 | 0 | 0 |
 | gpu (context, buffer, shaders, pipeline) | 72 | 39 | 0 | 4 | 9 | 14 | 6 |
-| **Total** | **303** | **225** | **21** | **28** | **9** | **14** | **6** |
+| **Total** | **303** | **217** | **29** | **28** | **9** | **14** | **6** |
 
 (At 2.3.3: 207 parity, 9 improved, 29 divergent, 19 partial, 33 missing, 6 suspect.)
 
@@ -143,6 +149,11 @@ convention, so the two totals are not comparable line for line.
   output about one count dark (mean −1.00, worst −1.94) and darkened a uniform image
   by up to 2. Now the mean error is 0.00, the worst 0.50, a uniform image is exact,
   and the blurs are 12% faster.
+- **`contrast`, `saturation`, `vibrance`, `color_balance`, `channel_mixer`,
+  `auto_white_balance`, `vignette`, `noise_gaussian`, `unsharp_mask`** (2.5.1, ADR 009):
+  round to the nearest byte. Rust drops the fraction, which made a picture up to half a
+  level darker on average with each of them, and took a level from 13 to 22 of the 256
+  greys with each saturation or vibrance.
 - **`Lut3d::from_cube`** (2.4.0, ADR 007): honours the file's `DOMAIN_MIN`/`DOMAIN_MAX`,
   which Rust skipped and so mis-applied every non-[0, 1] LUT, and reads Resolve's
   `LUT_3D_INPUT_RANGE`, which Rust rejected.
@@ -218,6 +229,7 @@ convention, so the two totals are not comparable line for line.
 | `levels`, `hue_shift`, `Affine::inverse`, `affine_transform`, `Affine::is_identity` | filter_point.cyr, filter_kernel.cyr, transform.cyr | PARITY (2.2.0) | Were SUSPECT: f64 where Rust is f32 (levels, hue_shift, and bilateral's weights), a reassociated inverse, a NaN-passing identity test. Also bilateral's σ ≤ 0 → OTHER and NaN σ proceeding. Bit-exact on every oracle case. |
 | `bilateral` | filter_kernel.cyr | IMPROVED (2.3.2) | PARITY in 2.2.0 (f32 weights, σ guards). 2.3.2 rounds the weighted mean where Rust truncated it (ADR 004). The weights are still bit-exact; outputs move 0 or +1 against Rust, and the oracle bounds them at 1. |
 | `gaussian_blur`, `box_blur`, `unsharp_mask` | filter_kernel.cyr | IMPROVED (2.3.1) | Were PARITY with a Rust defect: truncation after each separable pass darkened a uniform image by up to 2 and biased every image about one count dark. Fixed in Cyrius by ADR 003; values move 0 to +2 against Rust, never down. |
+| `contrast`, `saturation`, `vibrance`, `color_balance`, `channel_mixer`, `auto_white_balance`, `vignette`, `noise_gaussian` | filter_point.cyr, filter_kernel.cyr | IMPROVED (2.5.1) | Were PARITY with a Rust defect: the fraction dropped, a bias of up to half a level toward dark, and greys that a saturation darkens. ADR 009 rounds; values move 0 or +1 against Rust, never down. |
 | `Affine::rotate` | transform.cyr:100 | PARITY (2.1.2) | The review counted this as parity with a documented NaN for \|θ\| ≥ 2^63. That guard had outlived the toolchain fault it worked around, so `rotate(1e20)` was NaN where Rust is finite. 2.1.2 delegates every finite angle; the item is not counted twice. |
 | `Lut3d` Clone | `lut3d_clone` | PARITY (2.4.0) | Was MISSING. A deep copy, domain included. |
 | `Affine`: Clone, Copy, PartialEq, Serialize, Deserialize | `affine_clone`, `affine_eq`, `affine_to/from_json` | PARITY ×3, IMPROVED ×2 (2.4.0) | Were MISSING. Setters for the six pub fields too. serde per ADR 008. |

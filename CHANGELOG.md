@@ -2,6 +2,54 @@
 
 ## [Unreleased]
 
+## [2.5.1] - 2026-12-31
+
+Greys stay as they are and pictures no longer get darker. A blur takes a twentieth of the time
+that it did, `contrast` a sixth and `hue_shift` three fifths. kiran's port filed both
+(`docs/development/issues/archived/`). Nine filters give other bytes than 2.5.0, by 0 or +1;
+nothing else does. No public name, dependency or pin changed.
+
+### Changed
+
+- **Nine filters round to the nearest byte**
+  ([ADR 009](docs/adr/009-the-f32-filters-round-to-the-nearest-byte.md)): `contrast`,
+  `saturation`, `vibrance`, `color_balance`, `channel_mixer`, `auto_white_balance`,
+  `vignette`, `unsharp_mask` and `noise_gaussian`. They dropped the fraction, as Rust does.
+  - **A grey pixel stays the grey that it was** through any saturation or vibrance. 22 of the
+    256 greys lost a level with a saturation of 1.6 or more, 13 with 0.4 or less, and more
+    with each further filter.
+  - **No bias toward dark.** The mean error was −0.35 to −0.51 levels and is 0.00; the worst
+    was 1.00 and is 0.50.
+  - About half of all values move, each by +1 and never down. Whoever holds bytes of these
+    filters in a test has to renew them.
+- **A blur keeps 2 · radius + 1 lines of f32s** instead of the whole picture: at 1080p and a
+  radius of 3, 0.3 MB instead of 24.9 MB.
+
+### Performance
+
+The least of six runs each, in turn with 2.5.0, on 1024 × 1024 random pixels, by the clock on
+the wall. The host was busy (a load average of 22 to 25), so the times are more than twice those
+of a quiet machine; read the ratios.
+
+| | 2.5.0 | 2.5.1 | Faster |
+|---|---:|---:|---:|
+| `gaussian_blur`, radius 1 | 162 ms | 7.4 ms | 22× |
+| `gaussian_blur`, radius 3 | 303 ms | 12.9 ms | 23× |
+| `gaussian_blur`, radius 16 | 1249 ms | 57 ms | 22× |
+| `box_blur`, radius 3 | 318 ms | 13.4 ms | 24× |
+| `box_blur`, radius 16 | 1235 ms | 57 ms | 22× |
+| `contrast` | 49 ms | 7.6 ms | 6.4× |
+| `hue_shift` | 286 ms | 166 ms | 1.7× |
+| `saturation` | 55 ms | 46 ms | 1.2× |
+| `vibrance` | 84 ms | 75 ms | 1.1× |
+
+- **The blurs** go over four pixels at a time, in SSE2 on x86-64 and with the language's own
+  vector operations elsewhere. Their bytes are those of 2.5.0 for every picture: each channel
+  still adds its taps in the same order, with the same roundings.
+- **`hue_shift`** asks for no memory, where it asked for two records for each pixel. Its bytes
+  are those of 2.5.0, and Rust's.
+- **`contrast`** works out its 256 answers once and looks them up.
+
 ## [2.5.0] - 2026-12-24
 
 Opens milestone 2.5.x, "GPU", on cyrius 6.7.24. GPU compute now runs on NVIDIA as well as

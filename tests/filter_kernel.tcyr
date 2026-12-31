@@ -4,6 +4,7 @@
 
 include "src/error.cyr"
 include "src/bytevec.cyr"
+include "src/simd_u8.cyr"
 include "src/pixel.cyr"
 include "src/filter_kernel.cyr"
 
@@ -158,6 +159,95 @@ var g2b = gaussian_blur(b2, 1, err);
 assert_gt(chan(g2b, 12, 0), chan(bx2, 12, 0), "gaussian keeps more centre energy than box");
 pixel_buffer_free(bx2); pixel_buffer_free(g2b);
 
+# The blurs work on four pixels at a time and keep only the lines that they still need.
+# Their bytes are those of the plain definition, written out here: one channel at a
+# time, each tap clamped to the edges, an f32 line for every line of the picture.
+# Widths around whole groups, pictures lower than the kernel, and both kernels.
+fn blur_plain(src, w, h, k, radius, out) {
+    var acc = fl_alloc(w * h * 4);
+    var c = 0;
+    while (c < 4) {
+        var i = 0;
+        while (i < w * h) {
+            var hv: f32 = f32_from(0);
+            var t = 0;
+            while (t <= 2 * radius) {
+                var tw: f32 = load32(k + t * 4);
+                var sx = i % w + t - radius;
+                if (sx < 0) { sx = 0; }
+                if (sx > w - 1) { sx = w - 1; }
+                var s: f32 = f32_from(f64_from(load8(src + (i / w * w + sx) * 4 + c)));
+                hv = hv + s * tw;
+                t = t + 1;
+            }
+            store32(acc + i * 4, hv);
+            i = i + 1;
+        }
+        i = 0;
+        while (i < w * h) {
+            var vv: f32 = f32_from(0.0);
+            var u = 0;
+            while (u <= 2 * radius) {
+                var uw: f32 = load32(k + u * 4);
+                var sy = i / w + u - radius;
+                if (sy < 0) { sy = 0; }
+                if (sy > h - 1) { sy = h - 1; }
+                var a: f32 = load32(acc + (sy * w + i % w) * 4);
+                vv = vv + a * uw;
+                u = u + 1;
+            }
+            var half: f32 = f32_from(0.5);
+            var r: f32 = vv + half;
+            store8(out + i * 4 + c, f64_to(f32_to(r)));
+            if (c == 3) { store8(out + i * 4 + c, load8(src + i * 4 + c)); }
+            i = i + 1;
+        }
+        c = c + 1;
+    }
+    fl_free(acc);
+    return 0;
+}
+var bw: i64[8] = { 1, 2, 5, 15, 16, 17, 33, 50 };
+var bh: i64[5] = { 1, 2, 7, 12, 34 };
+var br: i64[5] = { 1, 2, 3, 7, 16 };
+var brnd = 88172645463325252;
+var bplain = fl_alloc(50 * 34 * 4);
+var bdiff = 0;
+var bmany = 0;
+var bc = 0;
+while (bc < 200) {
+    var w = bw[bc % 8];
+    var h = bh[bc / 8 % 5];
+    var rad = br[bc / 40];
+    var pic = mkbuf(w, h);
+    var bi = 0;
+    while (bi < w * h * 4) {
+        brnd = brnd * 6364136223846793005 + 1442695040888963407;
+        store8(pixel_buffer_data(pic) + bi, (brnd >> 40) & 255);
+        bi = bi + 1;
+    }
+    var kg = _fk_build_gaussian_kernel(rad);
+    var kb = fl_alloc((2 * rad + 1) * 4);
+    var kone: f32 = f32_from(1.0);
+    var klen: f32 = f32_from(f64_from(2 * rad + 1));
+    var kv: f32 = kone / klen;
+    bi = 0;
+    while (bi <= 2 * rad) { store32(kb + bi * 4, kv); bi = bi + 1; }
+    var bg = gaussian_blur(pic, rad, err);
+    blur_plain(pixel_buffer_data(pic), w, h, kg, rad, bplain);
+    if (memeq(pixel_buffer_data(bg), bplain, w * h * 4) != 1) { bdiff = bdiff + 1; }
+    var bb = box_blur(pic, rad, err);
+    blur_plain(pixel_buffer_data(pic), w, h, kb, rad, bplain);
+    if (memeq(pixel_buffer_data(bb), bplain, w * h * 4) != 1) { bdiff = bdiff + 1; }
+    bmany = bmany + 2;
+    pixel_buffer_free(bg); pixel_buffer_free(bb); pixel_buffer_free(pic);
+    fl_free(kg); fl_free(kb);
+    bc = bc + 1;
+}
+fl_free(bplain);
+assert_eq(bmany, 400, "400 blurs");
+assert_eq(bdiff, 0, "each has the bytes of the plain definition");
+
 assert_eq(gaussian_blur(argb, 1, err), 0, "gaussian_blur rejects non-Rgba8");
 assert_eq(load64(err), RG_ERR_INVALID_FORMAT, "blur reports INVALID_FORMAT");
 assert_eq(box_blur(argb, 1, err), 0, "box_blur rejects non-Rgba8");
@@ -194,9 +284,10 @@ test_group("vignette");
 var v1 = mkbuf(4, 4);
 fill(v1, 200);
 assert_eq(vignette(v1, f32c(1.0)), RG_ERR_NONE, "vignette succeeds");
-# Oracle: (0,0) d=0.75 -> factor 0.4375 -> 87; (1,1) d=0.25 -> 0.9375 -> 187.
-assert_eq(chan(v1, 0, 0), 87, "vignette corner: 200 * 0.4375 -> 87");
-assert_eq(chan(v1, 5, 0), 187, "vignette near-centre: 200 * 0.9375 -> 187");
+# Oracle: (0,0) d=0.75 -> factor 0.4375 -> 87.5; (1,1) d=0.25 -> 0.9375 -> 187.5.
+# Rounded half up since 2.5.1 (ADR 009); Rust truncates to 87 and 187.
+assert_eq(chan(v1, 0, 0), 88, "vignette corner: 200 * 0.4375 -> 88");
+assert_eq(chan(v1, 5, 0), 188, "vignette near-centre: 200 * 0.9375 -> 188");
 assert_gt(chan(v1, 5, 0), chan(v1, 0, 0), "the centre is brighter than the corner");
 assert_eq(chan(v1, 0, 3), 200, "vignette leaves alpha alone (fill() set it to 200)");
 

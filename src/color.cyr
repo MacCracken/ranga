@@ -508,17 +508,30 @@ fn hsl_eq(a, b) { return _c_eq_f32(a, b, 3); }
 # every one of its 128 half-steps (scripts/oracle, groups srgba_to_hsl.* and
 # hsl_to_srgba*). `hue_shift` inherited all of it.
 var _C_EPS6 = 0x358637BD;   # 1e-6 as Rust's f32 literal
+var _C_SIXTH = 0x3E2AAAAB;        # Rust's f32 `1.0 / 6.0`
+var _C_TWO_THIRDS = 0x3F2AAAAB;   # and `2.0 / 3.0`
 
+#inline
 fn _c_f32_abs(x) { return x & 0x7FFFFFFF; }
+#inline
 fn _c_f32_max(a: f32, b: f32) { if (a > b) { return a; } return b; }
+#inline
 fn _c_f32_min(a: f32, b: f32) { if (a < b) { return a; } return b; }
 
 #must_use
 fn srgba_to_hsl(c) {
+    var h, s, l = _c_rgb_to_hsl(load8(c), load8(c + 1), load8(c + 2));
+    return hsl_new(h, s, l);
+}
+
+# The steps of `srgba_to_hsl` on three bytes, without a record: (h, s, l) as f32
+# patterns. `hue_shift` runs them for each pixel.
+#must_use
+fn _c_rgb_to_hsl(rb, gb, bb) {
     var k255: f32 = f32_from(255.0);
-    var r: f32 = f32_from(f64_from(load8(c))) / k255;
-    var g: f32 = f32_from(f64_from(load8(c + 1))) / k255;
-    var b: f32 = f32_from(f64_from(load8(c + 2))) / k255;
+    var r: f32 = f32_from(f64_from(rb)) / k255;
+    var g: f32 = f32_from(f64_from(gb)) / k255;
+    var b: f32 = f32_from(f64_from(bb)) / k255;
 
     var mx0: f32 = _c_f32_max(r, g);
     var max: f32 = _c_f32_max(mx0, b);
@@ -530,7 +543,7 @@ fn srgba_to_hsl(c) {
 
     # Achromatic: hue is undefined, so Rust pins it to 0 rather than dividing
     # by a zero delta.
-    if (d < eps) { return hsl_new(0, 0, l); }
+    if (d < eps) { return (0, 0, l); }
 
     var s: f32 = d / (max + min);
     if (l > f32_from(0.5)) { s = d / (f32_from(2.0) - max - min); }
@@ -549,7 +562,7 @@ fn srgba_to_hsl(c) {
         h = (g - b) / d + wrap;
     }
     var h60: f32 = h * f32_from(60.0);
-    return hsl_new(h60, s, l);
+    return (h60, s, l);
 }
 
 #must_use
@@ -557,8 +570,8 @@ fn _c_hue_to_rgb(p: f32, q: f32, t: f32) {
     var u: f32 = t;
     if (u < f32_from(0.0)) { u = u + f32_from(1.0); }
     if (u > f32_from(1.0)) { u = u - f32_from(1.0); }
-    var sixth: f32 = f32_from(1.0) / f32_from(6.0);
-    var twothirds: f32 = f32_from(2.0) / f32_from(3.0);
+    var sixth: f32 = _C_SIXTH;
+    var twothirds: f32 = _C_TWO_THIRDS;
     if (u < sixth) { return p + (q - p) * f32_from(6.0) * u; }
     if (u < f32_from(0.5)) { return q; }
     if (u < twothirds) { return p + (q - p) * (twothirds - u) * f32_from(6.0); }
@@ -567,15 +580,19 @@ fn _c_hue_to_rgb(p: f32, q: f32, t: f32) {
 
 #must_use
 fn hsl_to_srgba(c) {
-    var h: f32 = load32(c);
-    var s: f32 = load32(c + 4);
-    var l: f32 = load32(c + 8);
+    var r, g, b = _c_hsl_to_rgb(load32(c), load32(c + 4), load32(c + 8));
+    return srgba_new(r, g, b, 255);
+}
+
+# The steps of `hsl_to_srgba` on three f32s, without a record: (r, g, b) as bytes.
+#must_use
+fn _c_hsl_to_rgb(h: f32, s: f32, l: f32) {
     var eps: f32 = _C_EPS6;
 
     # Zero saturation is grey; the hue term would otherwise divide meaninglessly.
     if (s < eps) {
         var v = _rg_f32_round_u8(l);
-        return srgba_new(v, v, v, 255);
+        return (v, v, v);
     }
     var q: f32 = l + s - l * s;
     if (l < f32_from(0.5)) { q = l * (f32_from(1.0) + s); }
@@ -585,7 +602,7 @@ fn hsl_to_srgba(c) {
     var r: f32 = _c_hue_to_rgb(p, q, hn + third);
     var g: f32 = _c_hue_to_rgb(p, q, hn);
     var b: f32 = _c_hue_to_rgb(p, q, hn - third);
-    return srgba_new(_rg_f32_round_u8(r), _rg_f32_round_u8(g), _rg_f32_round_u8(b), 255);
+    return (_rg_f32_round_u8(r), _rg_f32_round_u8(g), _rg_f32_round_u8(b));
 }
 
 # ── Cmyk (4 x f32) ────────
@@ -897,6 +914,14 @@ fn _c_f64_fmod_pos(x, m) {
 # sign of a zero. The `r + m` is an f32 add. Both are reproduced exactly here.
 #must_use
 fn _c_f32_rem_euclid(x, m) {
+    # Within a turn of the range, which is where hues are: x itself, and one exact
+    # subtraction (Sterbenz) or Rust's one addition away. The same values as below.
+    var xf: f32 = x;
+    var mf0: f32 = m;
+    if (xf >= f32_from(0.0)) {
+        if (xf < mf0) { return x; }
+        if (xf < mf0 + mf0) { return xf - mf0; }
+    }
     var xd = f32_to(x);
     if (f64_eq(xd, xd) == 0) { return x; }
     if (f64_lt(f64_abs(xd), _RG_INF) == 0) { return 0x7FC00000; }   # inf % m is NaN

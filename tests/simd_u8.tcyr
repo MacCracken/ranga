@@ -405,6 +405,124 @@ assert_eq(load8(bdst), 9, "pairs == 0 writes nothing");
 fl_free(raw3);
 fl_free(bsrc); fl_free(bdst); fl_free(bexp);
 
+# ================================================================
+# the rows of f32 pixels that the blurs are made of
+# ================================================================
+test_group("bytes to f32s");
+
+# All 256 bytes in one row of 16 groups, and a byte pattern behind it that stays.
+var rb = fl_alloc(256);
+var rf = fl_alloc(1024 + 64);
+memset(rf, 0xA5, 1024 + 64);
+i = 0;
+while (i < 256) { store8(rb + i, i); i = i + 1; }
+_sx_u8_to_f32_row(rb, rf, 16);
+var rbad = 0;
+i = 0;
+while (i < 256) {
+    if (load32(rf + i * 4) != f32_from(f64_from(i))) { rbad = rbad + 1; }
+    i = i + 1;
+}
+assert_eq(rbad, 0, "each of the 256 bytes is its f32");
+assert_eq(load32(rf + 1024), 0xA5A5A5A5, "nothing is written behind the row");
+_sx_u8_to_f32_row(rb, rf + 1024, 0);
+assert_eq(load32(rf + 1024), 0xA5A5A5A5, "no groups, no writing");
+
+test_group("sums over taps");
+
+# Against the loop over single f32s: 1 to 35 taps, 1 to 5 groups, rows that begin
+# anywhere and out of order, and weights of any size, so that both roundings matter.
+var fseed = 88172645463325252;
+fn frnd(n) {
+    fseed = fseed * 6364136223846793005 + 1442695040888963407;
+    return ((fseed >> 33) & 0x7FFFFFFF) % n;
+}
+var fpool = fl_alloc(4096 * 4);
+i = 0;
+while (i < 4096) {
+    # Up to 256, with fractions of all sizes.
+    var fv: f32 = f32_from(f64_div(f64_from(frnd(1 << 30)), 4194304.0));
+    store32(fpool + i * 4, fv);
+    i = i + 1;
+}
+var frows = fl_alloc(35 * 8);
+var fw = fl_alloc(36 * 4);        # and the reference's sum, to compare as bits
+var fout = fl_alloc(6 * 64);
+var fcase = 0;
+var fbad = 0;
+while (fcase < 700) {
+    var ft = fcase % 35 + 1;
+    var fg = fcase % 5 + 1;
+    var ftap = 0;
+    while (ftap < ft) {
+        store64(frows + ftap * 8, fpool + frnd(4096 - 5 * 16) * 4);
+        store32(fw + ftap * 4, f32_from(f64_div(f64_from(frnd(1 << 30)), 7516192768.0)));
+        ftap = ftap + 1;
+    }
+    memset(fout, 0xA5, 6 * 64);
+    _sx_fir_row(frows, fw, ft, fg, fout);
+    i = 0;
+    while (i < fg * 16) {
+        var fsum: f32 = f32_from(0.0);
+        ftap = 0;
+        while (ftap < ft) {
+            var fs: f32 = load32(load64(frows + ftap * 8) + i * 4);
+            var fk: f32 = load32(fw + ftap * 4);
+            fsum = fsum + fs * fk;
+            ftap = ftap + 1;
+        }
+        store32(fw + 35 * 4, fsum);
+        if (load32(fout + i * 4) != load32(fw + 35 * 4)) { fbad = fbad + 1; }
+        i = i + 1;
+    }
+    if (load32(fout + fg * 64) != 0xA5A5A5A5) { fbad = fbad + 1; }
+    fcase = fcase + 1;
+}
+assert_eq(fbad, 0, "700 rows have the bits of the loop over single f32s, and nothing behind them is written");
+
+test_group("f32s to colours");
+
+# Around every half from 0 to 257, one f32 below, on and above it, and far beyond.
+var ckeep = fl_alloc(16);
+var cout = fl_alloc(32);
+i = 0;
+while (i < 16) { store8(ckeep + i, 200 + i); i = i + 1; }
+var cbad = 0;
+var cn = 0;
+fn colours_wrong(at) {
+    var bad = 0;
+    var c = 0;
+    while (c < 16) {
+        var v: f32 = load32(at + c * 4);
+        var h: f32 = f32_from(0.5);
+        var want = f64_to(f32_to(v + h));
+        if (want > 255) { want = 255; }
+        if (c % 4 == 3) { want = 200 + c; }
+        if (load8(cout + c) != want) { bad = bad + 1; }
+        c = c + 1;
+    }
+    return bad;
+}
+while (cn < 258 * 4) {
+    i = 0;
+    while (i < 16) {
+        var cbits = f32_from(f64_add(f64_from((cn + i) / 4), 0.5));
+        store32(rf + i * 4, cbits + (cn + i) % 4 - 1);
+        i = i + 1;
+    }
+    memset(cout, 0xA5, 32);
+    _sx_f32_to_rgb_row(rf, ckeep, cout, 1);
+    cbad = cbad + colours_wrong(rf);
+    if (load32(cout + 16) != 0xA5A5A5A5) { cbad = cbad + 1; }
+    cn = cn + 16;
+}
+i = 0;
+while (i < 16) { store32(rf + i * 4, f32_from(f64_from(i * 2184))); i = i + 1; }
+_sx_f32_to_rgb_row(rf, ckeep, cout, 1);
+cbad = cbad + colours_wrong(rf);
+assert_eq(cbad, 0, "rounded half up, 255 for more, and alpha from the other picture");
+fl_free(rb); fl_free(rf); fl_free(fpool); fl_free(frows); fl_free(fw); fl_free(fout); fl_free(ckeep); fl_free(cout);
+
 fl_free(a); fl_free(b); fl_free(o); fl_free(m); fl_free(nm);
 fl_free(px); fl_free(shifted); fl_free(val);
 

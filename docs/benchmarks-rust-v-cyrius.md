@@ -421,6 +421,33 @@ and 0.85 of the time they did.
 
 No 2.5.0 rows are in `bench-history.csv`, because the host never went quiet.
 
+## Since 2.5.1
+
+The blurs, `hue_shift` and `contrast` against 2.5.0, both built with 6.7.24, on 1024 × 1024
+random pixels: the least of six runs each, in turn. The host was busy (a load average of
+22 to 25), so the milliseconds are more than twice those of a quiet machine; read the ratios. The
+cycles are the program's own (`perf stat`, without what it takes to make the picture). None of
+this was compared with Rust.
+
+| Filter | 2.5.0 | 2.5.1 | Million cycles, 2.5.0 | 2.5.1 | Faster in cycles |
+|---|---:|---:|---:|---:|---:|
+| `gaussian_blur`, radius 1 | 162 ms | 7.4 ms | 466 | 17 | 27× |
+| `gaussian_blur`, radius 3 | 303 ms | 12.9 ms | 900 | 35 | 26× |
+| `gaussian_blur`, radius 16 | 1249 ms | 57 ms | 3614 | 162 | 22× |
+| `box_blur`, radius 3 | 318 ms | 13.4 ms | 896 | 34 | 26× |
+| `box_blur`, radius 16 | 1235 ms | 57 ms | 3589 | 160 | 22× |
+| `contrast` | 49 ms | 7.6 ms | 150 | 24 | 6.2× |
+| `hue_shift` | 286 ms | 166 ms | 878 | 507 | 1.7× |
+| `saturation` | 55 ms | 46 ms | 164 | 143 | 1.1× |
+| `vibrance` | 84 ms | 75 ms | 254 | 230 | 1.1× |
+
+- **The blurs** were a loop over single channels, with a call and a conversion for each byte
+  of each tap. They go over whole lines now, four pixels at a time (`_sx_fir_row` in
+  `src/simd_u8.cyr`), and convert each byte once.
+- **`hue_shift`** asked for two records per pixel, and worked the remainder of a hue by
+  360 out by long division where one subtraction is exact.
+- **`contrast`** computed three channels for each pixel, of 256 different answers.
+
 ## Earlier performance passes (2.0.x)
 
 These sections record how the first gaps were closed. Their numbers come from the

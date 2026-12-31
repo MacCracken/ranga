@@ -12,10 +12,10 @@
 # `asm { }` blocks. Behaviour is identical either way — that is the point of the
 # fallbacks existing.
 #
-# PRECISION. Rust computes these in f32 and truncates to u8. This module does the
-# same, using `: f32`-annotated locals and bare operators, rather than widening
-# to f64. That is not pedantry: bicubic in transform.cyr showed a f64-vs-f32
-# difference of 4e-14 landing on opposite sides of a truncation boundary.
+# PRECISION. Rust computes these in f32 and truncates to u8. This module computes
+# in f32 too, using `: f32`-annotated locals and bare operators, rather than
+# widening to f64, and then rounds to the nearest byte where Rust cuts the
+# fraction off (docs/adr/009-the-f32-filters-round-to-the-nearest-byte.md).
 #
 # ERROR MODEL. Every function here mutates in place and returns an RG_ERR_* code
 # directly — there is no value to return, so no err_out pointer is needed.
@@ -27,7 +27,10 @@ fn _fp_validate_rgba8(buf) {
     return RG_ERR_NONE;
 }
 
-# Rust's `.clamp(0.0, 255.0) as u8`, NaN semantics included.
+# The byte nearest to v, half up, with the bounds and the NaN semantics of Rust's
+# `.clamp(0.0, 255.0) as u8`. Rust drops the fraction instead, which made every
+# picture darker by half a level on average, and 22 of the 256 greys by a whole one
+# with each saturation (docs/adr/009-the-f32-filters-round-to-the-nearest-byte.md).
 #
 # ⚠ NOT ganita_f32_clamp. Rust's f32::clamp passes a NaN straight through
 # (because `NaN < min` and `NaN > max` are both false) and the following
@@ -42,11 +45,11 @@ fn _fp_validate_rgba8(buf) {
 #inline
 fn _fp_f32_to_u8(v) {
     var d = f32_to(v);
-    # NaN is the one value not equal to itself.
-    if (f64_eq(d, d) == 0) { return 0; }
-    if (f64_lt(d, 0) == 1) { return 0; }
+    # A NaN is not >= 0 either.
+    if (f64_ge(d, 0) == 0) { return 0; }
     if (f64_gt(d, 255.0) == 1) { return 255; }
-    return f64_to(d);
+    # In f64, where the sum is exact: in f32 the largest value below 0.5 plus 0.5 is 1.
+    return f64_to(f64_add(d, 0.5));
 }
 
 # u8 -> f32 bits.
@@ -168,26 +171,21 @@ fn brightness(buf, offset) {
 }
 
 # ── contrast ────────
-# Pivots around 128, not around the image mean.
+# Pivots around 128, not around the image mean. What becomes of a channel depends on
+# its byte alone, so the 256 answers are worked out once and looked up (`curves`).
 fn contrast(buf, factor) {
     var rc = _fp_validate_rgba8(buf);
     if (rc != RG_ERR_NONE) { return rc; }
     var f: f32 = factor;
     var mid: f32 = f32_from(128.0);
-    var p = pixel_buffer_data(buf);
-    var n = pixel_buffer_pixel_count(buf);
+    var lut[256];
     var i = 0;
-    while (i < n) {
-        var q = p + i * 4;
-        var c = 0;
-        while (c < 3) {
-            var v: f32 = f32_from(f64_from(load8(q + c)));
-            store8(q + c, _fp_f32_to_u8((v - mid) * f + mid));
-            c = c + 1;
-        }
+    while (i < 256) {
+        var v: f32 = f32_from(f64_from(i));
+        store8(&lut + i, _fp_f32_to_u8((v - mid) * f + mid));
         i = i + 1;
     }
-    return RG_ERR_NONE;
+    return curves(buf, &lut);
 }
 
 # ── saturation ────────
@@ -273,8 +271,7 @@ fn levels(buf, black, white, gamma) {
         if (mapped < f32_from(0.0)) { mapped = f32_from(0.0); }
         if (mapped > one) { mapped = one; }
         var corrected: f32 = ganita_f32_pow(mapped, invg);
-        # Round-half-up, unlike the bare truncation used by contrast/saturation.
-        # Rust differs between these two sites and the port keeps the difference.
+        # Round-half-up, here as in Rust.
         store8(lut + i, _rg_f32_round_u8(corrected));
         i = i + 1;
     }
@@ -404,8 +401,9 @@ fn invert(buf) {
 }
 
 # ── hue_shift ────────
-# Round-trips through HSL, rotating the hue. Uses colour.cyr's conversions so
-# the two modules cannot drift apart.
+# Round-trips through HSL, rotating the hue. Uses color.cyr's conversions so
+# the two modules cannot drift apart, in the form that makes no records: up to
+# 2.5.0 each pixel asked for two and gave them back.
 #
 # The wrap is rem_euclid, not `%`: a negative shift must land in [0, 360), and
 # `%` in both Rust and Cyrius keeps the sign of the dividend.
@@ -415,33 +413,23 @@ fn hue_shift(buf, degrees) {
     var deg: f32 = degrees;
     var p = pixel_buffer_data(buf);
     var n = pixel_buffer_pixel_count(buf);
-    var tmp = srgba_new(0, 0, 0, 255);
-    if (tmp == 0) { return RG_ERR_ALLOCATION; }
     var i = 0;
     while (i < n) {
         var q = p + i * 4;
-        srgba_set(tmp, load8(q), load8(q + 1), load8(q + 2), load8(q + 3));
-        var hsl = srgba_to_hsl(tmp);
-        if (hsl == 0) { srgba_free(tmp); return RG_ERR_ALLOCATION; }
+        var hw, s, l = _c_rgb_to_hsl(load8(q), load8(q + 1), load8(q + 2));
         # Rust: `hsl.h = (hsl.h + degrees).rem_euclid(360.0)`, all in f32. The f32 add
         # matters: at 1e9 degrees it swallows the hue entirely, which an f64 add did
         # not, and the remainder is f32 `%`, which is exact (scripts/oracle,
         # group hue_shift).
-        var h: f32 = hsl_h(hsl);
+        var h: f32 = hw;
         var sum: f32 = h + deg;
-        store32(hsl, _c_f32_rem_euclid(sum, f32_from(360.0)));
-        var back = hsl_to_srgba(hsl);
-        hsl_free(hsl);
-        if (back == 0) { srgba_free(tmp); return RG_ERR_ALLOCATION; }
-        # Alpha is deliberately NOT written back: hsl_to_srgba returns opaque,
-        # and Rust only copies r/g/b here.
-        store8(q, srgba_r(back));
-        store8(q + 1, srgba_g(back));
-        store8(q + 2, srgba_b(back));
-        srgba_free(back);
+        var r, g, b = _c_hsl_to_rgb(_c_f32_rem_euclid(sum, f32_from(360.0)), s, l);
+        # Alpha is deliberately not written: Rust only copies r/g/b here.
+        store8(q, r);
+        store8(q + 1, g);
+        store8(q + 2, b);
         i = i + 1;
     }
-    srgba_free(tmp);
     return RG_ERR_NONE;
 }
 

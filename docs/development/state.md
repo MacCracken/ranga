@@ -5,6 +5,17 @@
 
 ## Version
 
+**2.5.1**: the two issues that kiran's port filed.
+- **Greys stay as they are, and pictures don't get darker.** Nine f32 filters round to the
+  nearest byte where they dropped the fraction, as Rust does
+  ([ADR 009](../adr/009-the-f32-filters-round-to-the-nearest-byte.md)): `contrast`,
+  `saturation`, `vibrance`, `color_balance`, `channel_mixer`, `auto_white_balance`,
+  `vignette`, `unsharp_mask` and `noise_gaussian`. Their results move by 0 or +1.
+- **A blur takes a twentieth of the time that it did, `contrast` a sixth and `hue_shift`
+  three fifths,** with the same bytes, but for contrast's rounding. A blur keeps 2 · radius + 1 lines of f32s instead of the whole
+  picture.
+- Eight items move from Parity to Improved. No API, dependency or pin changed.
+
 **2.5.0**: opens milestone 2.5.x, "GPU", on cyrius 6.7.24.
 - **GPU compute runs on NVIDIA.** mabda compiles ranga's SPIR-V to SM75 since its 4.4.0,
   so native NVIDIA joins native AMD in `gpu_context_supports_compute`
@@ -158,22 +169,22 @@ build printed a drift warning; the two now agree.
 Rust reference: **13,958 lines** at `rust-old/src` (frozen — the parity oracle,
 do not edit), of which `gpu/` is 4,047.
 
-Cyrius port: **14,889 lines** across 24 modules plus `main.cyr`, bundled to
-`dist/ranga.cyr` (14,803 at 2.4.0, 12,035 across 21 at 2.3.3). 2.4.0 added
+Cyrius port: **15,119 lines** across 24 modules plus `main.cyr`, bundled to
+`dist/ranga.cyr` (14,889 at 2.5.0, 14,803 at 2.4.0, 12,035 across 21 at 2.3.3). 2.4.0 added
 `decimal.cyr`, `cube.cyr` and `serde.cyr`.
 
 | Module | Lines | Ported from |
 | --- | ---: | --- |
 | `error.cyr` | 237 | `error.rs` |
 | `bytevec.cyr` | 223 | — (internalized, see plan §3) |
-| `simd_u8.cyr` | 431 | — (hand-encoded SSE2 kernels) |
+| `simd_u8.cyr` | 631 | — (hand-encoded SSE2 kernels) |
 | `pixel.cyr` | 520 | `pixel.rs` |
-| `color.cyr` | 1,164 | `color.rs` |
+| `color.cyr` | 1,189 | `color.rs` |
 | `composite.cyr` | 728 | `composite.rs` |
 | `histogram.cyr` | 520 | `histogram.rs` |
 | `transform.cyr` | 906 | `transform.rs` |
-| `filter_point.cyr` | 687 | `filter.rs` (split) |
-| `filter_kernel.cyr` | 1,107 | `filter.rs` (split) |
+| `filter_point.cyr` | 675 | `filter.rs` (split) |
+| `filter_kernel.cyr` | 1,124 | `filter.rs` (split) |
 | `decimal.cyr` | 486 | — (exact decimal↔float: what core::num and ryu/zmij gave Rust) |
 | `cube.cyr` | 402 | `filter.rs` (`Lut3d::from_cube`) |
 | `blend.cyr` | 351 | `blend.rs` |
@@ -200,13 +211,13 @@ Line counts are the ones `cyrius distlib` reports.
 
 | Bundle | Lines | Contents |
 | --- | ---: | --- |
-| `dist/ranga.cyr` | 10,858 | core, no external deps |
-| `dist/ranga-spectral.cyr` | 11,026 | core + `spectral.cyr` (needs prakash) |
-| `dist/ranga-hwaccel.cyr` | 11,069 | core + `hwaccel.cyr` (needs ai-hwaccel) |
-| `dist/ranga-gpu.cyr` | 14,495 | core + the six `gpu_*` modules (needs mabda 4.4.0 or later and cyrius 6.7.21 or later) |
+| `dist/ranga.cyr` | 11,088 | core, no external deps |
+| `dist/ranga-spectral.cyr` | 11,256 | core + `spectral.cyr` (needs prakash) |
+| `dist/ranga-hwaccel.cyr` | 11,299 | core + `hwaccel.cyr` (needs ai-hwaccel) |
+| `dist/ranga-gpu.cyr` | 14,725 | core + the six `gpu_*` modules (needs mabda 4.4.0 or later and cyrius 6.7.21 or later) |
 
 At 2.4.0 each bundle gained 2,748 lines: the three new modules and the record surface.
-The `.deps` sidecars did not change then, nor at 2.5.0.
+The `.deps` sidecars did not change then, nor at 2.5.0 or 2.5.1, which adds 230 lines.
 
 A toolchain older than 6.7.23 still builds the core bundle, but ignores 12 of the 26
 `#inline` marks added at 2.5.0 and prints a warning for each. The gpu bundle needs 6.7.21,
@@ -240,12 +251,12 @@ before the tag.
 
 ## Tests
 
-**3,082 assertions across 27 suites, 0 failures, on an AMD host** (2,839 across 26 at
-2.4.0; 2,268 across 24 at 2.3.3; 1,971 across 19 at 2.2.0). 208 of them are GPU
+**3,101 assertions across 27 suites, 0 failures, on an AMD host** (3,082 at 2.5.0; 2,839
+across 26 at 2.4.0; 2,268 across 24 at 2.3.3; 1,971 across 19 at 2.2.0). 208 of them are GPU
 assertions that run only when an AMD or NVIDIA context opens: 23 in `gpu.tcyr`, 50 in
 `gpu_kernels.tcyr`, 127 in `gpu_pipeline.tcyr` and 8 in `gpu_spirv.tcyr`. A host without
 one, such as CI, prints `SKIPPED: N hardware assertions` for each suite and runs the
-other 2,874. On a GPU host each count is asserted, so it cannot drift.
+other 2,893. On a GPU host each count is asserted, so it cannot drift.
 
 **No host skips the compilers.** `gpu_kernels.tcyr` compiles all twelve kernels with
 mabda's GFX9 and SM75 back ends, which need no GPU, and checks how many buffers each one
@@ -285,10 +296,10 @@ its 55 exact groups (about 2.1 million values, checked by digest with no `cargo`
 | `cube.tcyr` | 212 |
 | `transform.tcyr` | 207 |
 | `gpu_pipeline.tcyr` | 183 |
-| `filter_point.tcyr` | 170 |
+| `filter_point.tcyr` | 182 |
 | `composite.tcyr` | 168 |
 | `histogram.tcyr` | 150 |
-| `filter_kernel.tcyr` | 148 |
+| `filter_kernel.tcyr` | 150 |
 | `gpu_kernels.tcyr` | 135 |
 | `pixel.tcyr` | 131 |
 | `oracle_golden.tcyr` | 111 |
@@ -297,7 +308,7 @@ its 55 exact groups (about 2.1 million values, checked by digest with no `cargo`
 | `gpu.tcyr` | 78 |
 | `gpu_spirv.tcyr` | 75 |
 | `spectral.tcyr` | 70 |
-| `simd_u8.tcyr` | 65 |
+| `simd_u8.tcyr` | 70 |
 | `integration.tcyr` | 62 |
 | `gpu_shaders.tcyr` | 59 |
 | `ranga.tcyr` | 59 |
@@ -375,12 +386,12 @@ the same global before the read, but the shadowing was real. They are now
 
 ## Parity
 
-**Review of 2026-11-02 (at 2.1.1), 303 Rust public items, updated through 2.5.0:**
+**Review of 2026-11-02 (at 2.1.1), 303 Rust public items, updated through 2.5.1:**
 
 | Status | Count | At 2.3.3 |
 | --- | ---: | ---: |
-| Parity | 225 | 207 |
-| Improved on Rust | 21 | 9 |
+| Parity | 217 | 207 |
+| Improved on Rust | 29 | 9 |
 | Divergent, documented | 28 | 29 |
 | Partial | 9 | 19 |
 | Missing | 14 | 33 |
@@ -426,6 +437,9 @@ average of 55 to 85), so what follows is CPU time and there are no 2.5.0 rows in
 - `color_temperature_to_rgb` is slower, 0.2 → 1.3 µs: prakash 2.16.0 rounds it correctly;
 - the median of all 100 benchmarks in `tests/ranga.bcyr` takes 0.62 of the CPU time it did,
   and none is slower beyond the noise (`resize_nearest` is 1.03).
+
+**2.5.1** has the separable blurs 22 to 27 times, `contrast` 6 times and `hue_shift` 1.7 times
+faster than 2.5.0 ([the table](../benchmarks-rust-v-cyrius.md#since-251)), on a busy host as well.
 
 The figures below are from 2.3.x and 2.4.0, on cyrius 6.7.18.
 

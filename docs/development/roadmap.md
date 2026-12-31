@@ -8,12 +8,13 @@
 
 ## Where things stand
 
-The port shipped as **2.0.0** and is at **2.5.0** on cyrius 6.7.24. The 2026-11-02 review
-of all 303 public Rust items, updated through 2.5.0, finds:
+The port shipped as **2.0.0** and is at **2.5.1** on cyrius 6.7.24. The 2026-11-02 review
+of all 303 public Rust items, updated through 2.5.1, finds:
 
-- 225 at parity;
-- 21 improved on Rust: the three blurs (2.3.1), `bilateral` (2.3.2), `from_cube` and
-  the 11 serde items (2.4.0);
+- 217 at parity;
+- 29 improved on Rust: the three blurs (2.3.1), `bilateral` (2.3.2), `from_cube` and
+  the 11 serde items (2.4.0), and eight filters that round to the nearest byte (2.5.1)
+  among them;
 - 28 that diverge on purpose, with the reason written down;
 - 9 partial and 14 missing, all GPU;
 - **6 that compute something different from Rust without a documented reason**. All
@@ -244,11 +245,14 @@ Rust: that needs both sides on a quiet machine.
 - [x] **(S) `equalize` and `auto_levels`:** the same, 5.3× and 7.2×.
 - [ ] **(M) A vector kernel for the YUV inverses** (37×) and `nv12_to_rgba` (52×). Rust
       has SSE2 at 8 pixels per iteration; these have had a loop hoist only.
-- [ ] **(M) f32 SIMD for `contrast` and `saturation`.**
-- [ ] **(S–M) `hue_shift`:** remove its two heap allocations per pixel.
-- [ ] **(L) Vectorised or tiled separable blur.** About 6× against today's rustc and
-      19× against the frozen series (whose blur was 3.3× faster), after ADR 003's f32
-      intermediate. Rust auto-vectorises the passes.
+- [ ] **(M) f32 SIMD for `saturation`** and `vibrance`. `contrast` looks its 256 answers
+      up since 2.5.1.
+- [x] **(S–M) `hue_shift`:** its two heap allocations per pixel are gone since 2.5.1
+      (1.7× faster).
+- [x] **(L) Vectorised separable blur,** since 2.5.1: 22 to 27 times faster than 2.5.0.
+      It was about 6× against today's rustc and 19× against the frozen series (whose blur
+      was 3.3× faster), and has not been compared with Rust again. Rust auto-vectorises
+      the passes.
 - [ ] **(L) 256-bit AVX2,** cyrius-port-plan §3 item 4. It comes after all of the
       above.
 - Upstream, not ranga: prakash's `color_rendering_index` took 310 µs against Rust's

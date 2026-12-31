@@ -89,7 +89,67 @@ test_group("nan clamp");
 assert_eq(_fp_f32_to_u8(f32_from(_RG_NAN)), 0, "NaN as u8 is 0, not 255");
 assert_eq(_fp_f32_to_u8(f32c(300.0)), 255, "above-range clamps to 255");
 assert_eq(_fp_f32_to_u8(f32c(f64_neg(10.0))), 0, "below-range clamps to 0");
-assert_eq(_fp_f32_to_u8(f32c(128.9)), 128, "in-range TRUNCATES, it does not round");
+# In range it ROUNDS, half up. Rust 1.0.1 truncates, and so did ranga up to 2.5.0
+# (docs/adr/009-the-f32-filters-round-to-the-nearest-byte.md).
+assert_eq(_fp_f32_to_u8(f32c(128.9)), 129, "128.9 is 129 (Rust gives 128)");
+assert_eq(_fp_f32_to_u8(f32c(128.4)), 128, "128.4 is 128");
+assert_eq(_fp_f32_to_u8(f32c(128.5)), 129, "a half goes up");
+assert_eq(_fp_f32_to_u8(0x3EFFFFFF), 0, "the largest f32 below a half is 0, not 1");
+assert_eq(_fp_f32_to_u8(f32c(254.9)), 255, "254.9 is 255");
+
+# Grey has no colour that could be stronger or weaker. In f32s the luminance of a grey
+# is a hair below it for some, and truncated they lost a level each time: 22 of the
+# 256 with a saturation of 1.6 or more, 13 with 0.4 or less, and as many with vibrance.
+test_group("grey stays grey");
+var greys = mkbuf(256, 1);
+fn grey_fill() {
+    var i = 0;
+    while (i < 256) { put(greys, i, i, i, i, 255 - i); i = i + 1; }
+    return 0;
+}
+# How many of the 256 are not what they were.
+fn grey_moved() {
+    var m = 0;
+    var i = 0;
+    while (i < 256) {
+        if (px3(greys, i, i, i, i) == 0 || chan(greys, i, 3) != 255 - i) { m = m + 1; }
+        i = i + 1;
+    }
+    return m;
+}
+grey_fill();
+var gmoved = 0;
+var gk = 0;
+while (gk <= 40) {
+    # Factors from -1 to 3, and so are vibrance's amounts.
+    var gf = f64_div(f64_from(gk - 10), 10.0);
+    saturation(greys, f32c(gf));
+    gmoved = gmoved + grey_moved();
+    vibrance(greys, f32c(gf));
+    gmoved = gmoved + grey_moved();
+    gk = gk + 1;
+}
+saturation(greys, f32c(100.0));
+assert_eq(gmoved + grey_moved(), 0, "83 filters one after the other leave all 256 greys alone");
+hue_shift(greys, f32c(77.0));
+assert_eq(grey_moved(), 0, "hue_shift too");
+
+# Contrast's bytes against the exact quotient: (10 * 128 + 12 * (i - 128)) / 10 is
+# never halfway, so the nearest byte is a matter of integers.
+grey_fill();
+contrast(greys, f32c(1.2));
+var cworst = 0;
+var ci = 0;
+while (ci < 256) {
+    var cx = 1280 + 12 * (ci - 128);
+    var cw = 0;
+    if (cx > 0) { cw = (cx + 5) / 10; }
+    if (cw > 255) { cw = 255; }
+    if (px3(greys, ci, cw, cw, cw) == 0) { cworst = cworst + 1; }
+    ci = ci + 1;
+}
+assert_eq(cworst, 0, "contrast 1.2 gives the nearest byte for all 256");
+pixel_buffer_free(greys);
 
 # ================================================================
 # brightness — integer shift
@@ -200,12 +260,19 @@ put(b3, 0, 200, 100, 50, 255);
 assert_eq(saturation(b3, f32c(1.0)), RG_ERR_NONE, "saturation 1 succeeds");
 assert_eq(px3(b3, 0, 200, 100, 50), 1, "saturation factor 1.0 is the identity");
 
-# (200,100,50) does NOT discriminate the red coefficient: 0.299 and 0.300 both
-# give 124. Oracle-picked (7,21,84) does — 23 vs 24 — so a mistyped 0.299 is
-# caught here rather than shipping.
-put(b3, 0, 7, 21, 84, 255);
-assert_eq(saturation(b3, f32c(0.0)), RG_ERR_NONE, "saturation 0 on the discriminating pixel");
-assert_eq(px3(b3, 0, 23, 23, 23), 1, "float luma of (7,21,84) is 23 — pins the 0.299 coefficient");
+# (200,100,50) does NOT discriminate the coefficients: 0.299 and 0.300 both give 124.
+# Each of these is a level higher when one of them is 0.001 too large, so a mistyped
+# one is caught here rather than shipping. Expected values from the formula evaluated
+# in f32 outside Cyrius.
+put(b3, 0, 21, 60, 70, 255);
+assert_eq(saturation(b3, f32c(0.0)), RG_ERR_NONE, "saturation 0 on the discriminating pixels");
+assert_eq(px3(b3, 0, 49, 49, 49), 1, "float luma of (21,60,70) is 49.479 — pins the 0.299 coefficient");
+put(b3, 0, 0, 35, 245, 255);
+saturation(b3, f32c(0.0));
+assert_eq(px3(b3, 0, 48, 48, 48), 1, "float luma of (0,35,245) is 48.475 — pins the 0.587 coefficient");
+put(b3, 0, 0, 0, 161, 255);
+saturation(b3, f32c(0.0));
+assert_eq(px3(b3, 0, 18, 18, 18), 1, "float luma of (0,0,161) is 18.354 — pins the 0.114 coefficient");
 
 # ================================================================
 # levels
@@ -411,6 +478,17 @@ assert_eq(hue_shift(b9, f32c(90.0)), RG_ERR_NONE, "hue_shift on grey succeeds");
 assert_eq(px3(b9, 0, 128, 128, 128), 1, "grey is achromatic — hue_shift is a no-op");
 assert_eq(hue_shift(argb, f32c(90.0)), RG_ERR_INVALID_FORMAT, "hue_shift rejects non-Rgba8");
 
+# It works without asking for memory: up to 2.5.0 it asked twice for each pixel. So
+# does contrast, whose table is on its stack.
+put(b9, 0, 255, 0, 0, 255);
+fl_fail_after(0);
+var hnone = hue_shift(b9, f32c(120.0));
+var cnone = contrast(b9, f32c(1.0));
+fl_fail_after(-1);
+assert_eq(hnone, RG_ERR_NONE, "hue_shift needs no memory");
+assert_eq(px3(b9, 0, 0, 255, 0), 1, "and does its work without");
+assert_eq(cnone, RG_ERR_NONE, "nor does contrast");
+
 # ================================================================
 # color_balance
 # ================================================================
@@ -448,8 +526,8 @@ var bb = mkbuf(2, 1);
 put(bb, 0, 150, 120, 90, 255);   # partly saturated
 put(bb, 1, 255, 0, 0, 255);      # fully saturated primary
 assert_eq(vibrance(bb, f32c(1.0)), RG_ERR_NONE, "vibrance succeeds");
-# Oracle: sat 0.4 -> factor 1.6 -> (164, 116, 68).
-assert_eq(px3(bb, 0, 164, 116, 68), 1, "the partly-saturated pixel is boosted");
+# sat 0.4 -> factor 1.6 -> (164.9, 116.9, 68.9), rounded since 2.5.1 (ADR 009).
+assert_eq(px3(bb, 0, 165, 117, 69), 1, "the partly-saturated pixel is boosted");
 # The whole point of vibrance: an already-saturated pixel has sat == 1, so
 # factor == 1 and it is left EXACTLY alone. Plain saturation would push it.
 assert_eq(px3(bb, 1, 255, 0, 0), 1, "a fully-saturated primary is untouched (sat == 1 -> factor 1)");
@@ -465,12 +543,12 @@ put(six, 3, 200, 60, 120, 255);
 put(six, 4, 60, 120, 200, 255);
 put(six, 5, 120, 200, 60, 255);
 assert_eq(vibrance(six, f32c(0.8)), RG_ERR_NONE, "vibrance on the six channel orders succeeds");
-assert_eq(px3(six, 0, 215, 115, 41), 1, "red largest, blue smallest");
-assert_eq(px3(six, 1, 38, 212, 113), 1, "green largest, red smallest");
-assert_eq(px3(six, 2, 126, 51, 225), 1, "blue largest, green smallest");
-assert_eq(px3(six, 3, 221, 48, 122), 1, "red largest, green smallest");
-assert_eq(px3(six, 4, 47, 122, 221), 1, "blue largest, red smallest");
-assert_eq(px3(six, 5, 110, 209, 35), 1, "green largest, blue smallest");
+assert_eq(px3(six, 0, 215, 116, 42), 1, "red largest, blue smallest");
+assert_eq(px3(six, 1, 39, 212, 113), 1, "green largest, red smallest");
+assert_eq(px3(six, 2, 126, 52, 225), 1, "blue largest, green smallest");
+assert_eq(px3(six, 3, 222, 48, 123), 1, "red largest, green smallest");
+assert_eq(px3(six, 4, 48, 122, 221), 1, "blue largest, red smallest");
+assert_eq(px3(six, 5, 110, 210, 36), 1, "green largest, blue smallest");
 pixel_buffer_free(six);
 
 # Black has max == 0, where saturation is undefined; Rust pins sat to 0 rather
@@ -520,8 +598,8 @@ put(bd, 0, 200, 100, 50, 255);
 put(bd, 1, 200, 100, 50, 255);
 assert_eq(auto_white_balance(bd), RG_ERR_NONE, "auto_white_balance succeeds");
 # Grey-world: a uniformly tinted image is pulled to neutral grey. Oracle gives
-# scales 0.5833 / 1.1667 / 2.3333 and all three channels land on 116.
-assert_eq(px3(bd, 0, 116, 116, 116), 1, "a uniform tint is corrected to neutral grey");
+# scales 0.5833 / 1.1667 / 2.3333 and all three channels land on 116.67.
+assert_eq(px3(bd, 0, 117, 117, 117), 1, "a uniform tint is corrected to neutral grey");
 assert_eq(chan(bd, 0, 3), 255, "auto_white_balance leaves alpha alone");
 
 # A near-black channel (mean <= 5) is left alone rather than divided into.

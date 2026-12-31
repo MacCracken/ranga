@@ -31,14 +31,29 @@ fn _fk_validate_rgba8(buf) {
 
 # Rust's `.clamp(0.0, 255.0) as u8` with Rust's NaN semantics: NaN passes the
 # clamp and `as u8` saturates it to 0. NOT ganita_f32_clamp, which would return
-# the HIGH bound for a NaN.
+# the HIGH bound for a NaN. It drops the fraction: for a value that has its 0.5
+# already, as each that Rust or ADR 003 and 004 round.
 #must_use
+#inline
 fn _fk_f32_to_u8(v) {
     var d = f32_to(v);
     if (f64_eq(d, d) == 0) { return 0; }
     if (f64_lt(d, 0) == 1) { return 0; }
     if (f64_gt(d, 255.0) == 1) { return 255; }
     return f64_to(d);
+}
+
+# The byte nearest to v, half up, with the same bounds and NaN. Rust drops the
+# fraction where this is used (docs/adr/009-the-f32-filters-round-to-the-nearest-
+# byte.md).
+#must_use
+#inline
+fn _fk_f32_round_u8(v) {
+    var d = f32_to(v);
+    # A NaN is not >= 0 either.
+    if (f64_ge(d, 0) == 0) { return 0; }
+    if (f64_gt(d, 255.0) == 1) { return 255; }
+    return f64_to(f64_add(d, 0.5));
 }
 
 #must_use
@@ -124,110 +139,113 @@ fn _fk_build_gaussian_kernel(radius) {
 # its f32 weights sum to just under 1. A uniform image came back up to 2 counts
 # darker (gaussian in 979 of 2,816 measured cases, box in 4,278 of 13,824), and
 # every other image carried the same downward bias. Here the horizontal pass
-# writes three f32 per pixel, the vertical pass reads them back, and one round
-# half up produces the byte. A uniform image stays exactly uniform.
+# leaves f32s, the vertical pass reads them, and one round half up produces the byte.
+# A uniform image stays exactly uniform.
+#
+# HOW IT IS WORKED OUT. A pixel is four f32s side by side, one vector, and a whole row
+# is done at a time (simd_u8.cyr's `_sx_*_row`). In the horizontal pass a tap's row is
+# the picture's line shifted by a pixel, and in the vertical one another line, so both
+# are `_sx_fir_row` over a table of where the taps' rows begin. Each channel still adds
+# its taps in the kernel's order with a rounding after each product and each sum, so
+# the bytes are those of the loop over single channels that was here up to 2.5.0.
+#
+# Only the lines that the vertical pass still reads are kept, in a ring: 2 * radius + 1
+# of them, or all when the picture has fewer.
 
-# Horizontal pass into `acc` (three f32 per pixel: R, G, B), weighting the kernel
-# across x with EDGE CLAMPING. Alpha is not blurred; the vertical pass copies it
-# from the source.
-fn _fk_blur_pass_h(src, acc, w, h, kernel, klen, radius) {
-    var y = 0;
-    while (y < h) {
-        var x = 0;
-        while (x < w) {
-            var rv: f32 = f32_from(0);
-            var gv: f32 = f32_from(0);
-            var bv: f32 = f32_from(0);
-            var ki = 0;
-            while (ki < klen) {
-                var kv: f32 = load32(kernel + ki * 4);
-                var sx = x + ki - radius;
-                if (sx < 0) { sx = 0; }
-                if (sx > w - 1) { sx = w - 1; }
-                var idx = (y * w + sx) * 4;
-                # Arithmetic written out rather than through _fk_fma /
-                # _fk_u8_to_f32. A helper that is not marked `#inline` is a real
-                # call: six per tap here, on the hottest loop in the library.
-                var sr: f32 = f32_from(f64_from(load8(src + idx)));
-                var sg: f32 = f32_from(f64_from(load8(src + idx + 1)));
-                var sb: f32 = f32_from(f64_from(load8(src + idx + 2)));
-                rv = rv + sr * kv;
-                gv = gv + sg * kv;
-                bv = bv + sb * kv;
-                ki = ki + 1;
-            }
-            var ai = (y * w + x) * 12;
-            store32(acc + ai, rv);
-            store32(acc + ai + 4, gv);
-            store32(acc + ai + 8, bv);
-            x = x + 1;
-        }
-        y = y + 1;
+# The bytes of a pixel as f32s, and of a group of four.
+const _FK_PIXEL = 16;
+const _FK_GROUP = 64;
+
+# One line of the picture as f32s into `out`, with EDGE CLAMPING: its first and its
+# last pixel again `radius` times on either side. Alpha comes along and goes unused.
+fn _fk_blur_pad(line, w, radius, out) {
+    var o = out + radius * _FK_PIXEL;
+    var whole = w / 4;
+    _sx_u8_to_f32_row(line, o, whole);
+    if (w % 4 != 0) {
+        # The rest through a group of its own: past the line is another, or nothing.
+        var bytes[16];
+        var f32s[64];
+        memset(&bytes, 0, 16);
+        memcpy(&bytes, line + whole * 16, w % 4 * 4);
+        _sx_u8_to_f32_row(&bytes, &f32s, 1);
+        memcpy(o + whole * _FK_GROUP, &f32s, w % 4 * _FK_PIXEL);
+    }
+    var last = o + (w - 1) * _FK_PIXEL;
+    var i = 1;
+    while (i <= radius) {
+        memcpy(o - i * _FK_PIXEL, o, _FK_PIXEL);
+        memcpy(last + i * _FK_PIXEL, last, _FK_PIXEL);
+        i = i + 1;
     }
     return RG_ERR_NONE;
 }
 
-# Vertical pass out of `acc` into bytes, rounding half up once. Alpha comes from
-# `src`, untouched. Rust processes this in 64-pixel-wide tiles for cache locality
-# and, under the `parallel` feature, across rayon threads. Both are performance
-# strategies over the same sum, so this pass is serial.
-fn _fk_blur_pass_v(acc, src, dst, w, h, kernel, klen, radius) {
-    var half: f32 = f32_from(0.5);
-    var y = 0;
-    while (y < h) {
-        var x = 0;
-        while (x < w) {
-            var rv: f32 = f32_from(0);
-            var gv: f32 = f32_from(0);
-            var bv: f32 = f32_from(0);
-            var ki = 0;
-            while (ki < klen) {
-                var kv: f32 = load32(kernel + ki * 4);
-                var sy = y + ki - radius;
-                if (sy < 0) { sy = 0; }
-                if (sy > h - 1) { sy = h - 1; }
-                var ai = (sy * w + x) * 12;
-                var sr: f32 = load32(acc + ai);
-                var sg: f32 = load32(acc + ai + 4);
-                var sb: f32 = load32(acc + ai + 8);
-                rv = rv + sr * kv;
-                gv = gv + sg * kv;
-                bv = bv + sb * kv;
-                ki = ki + 1;
-            }
-            # The weights sum to 1 within a few f32 ULPs, far inside the 0.5 that
-            # rounding absorbs, so v in gives v out on a uniform image.
-            var ro: f32 = rv + half;
-            var go: f32 = gv + half;
-            var bo: f32 = bv + half;
-            var oi = (y * w + x) * 4;
-            store8(dst + oi, _fk_f32_to_u8(ro));
-            store8(dst + oi + 1, _fk_f32_to_u8(go));
-            store8(dst + oi + 2, _fk_f32_to_u8(bo));
-            store8(dst + oi + 3, load8(src + oi + 3));
-            x = x + 1;
-        }
-        y = y + 1;
+# A line of sums as bytes into `dst`, each rounded half up, once. The weights sum to 1
+# within a few f32 ULPs, far inside the 0.5 that rounding absorbs, so v in gives v out
+# on a uniform image. Alpha comes from `src`, untouched.
+fn _fk_blur_store(sums, src, dst, w) {
+    var whole = w / 4;
+    _sx_f32_to_rgb_row(sums, src, dst, whole);
+    if (w % 4 != 0) {
+        var keep[16];
+        var made[16];
+        memset(&keep, 0, 16);
+        memcpy(&keep, src + whole * 16, w % 4 * 4);
+        _sx_f32_to_rgb_row(sums + whole * _FK_GROUP, &keep, &made, 1);
+        memcpy(dst + whole * 16, &made, w % 4 * 4);
     }
     return RG_ERR_NONE;
 }
 
-# Shared driver for the two separable blurs: horizontal into an f32 scratch, then
-# vertical out of it. Takes ownership of neither input; frees only its scratch.
+# Shared driver for the two separable blurs: each line horizontally into the ring, and
+# out of it vertically. Takes ownership of neither input; frees only its scratch.
 #must_use
 fn _fk_separable_blur(buf, kernel, klen, radius, err_out) {
     var w = pixel_buffer_width(buf);
     var h = pixel_buffer_height(buf);
     var out = pixel_buffer_zeroed(w, h, PF_RGBA8, err_out);
     if (out == 0) { return 0; }
-    var n = w * h;
-    if (n == 0) { store64(err_out, RG_ERR_NONE); return out; }
-    # rg_bv_uninit, not rg_bv_zeroed: the horizontal pass writes every element.
-    var acc = rg_bv_uninit(n * 12);
-    if (acc == 0) { pixel_buffer_free(out); store64(err_out, RG_ERR_ALLOCATION); return 0; }
-    _fk_blur_pass_h(pixel_buffer_data(buf), rg_bv_data(acc), w, h, kernel, klen, radius);
-    _fk_blur_pass_v(rg_bv_data(acc), pixel_buffer_data(buf), pixel_buffer_data(out), w, h, kernel, klen, radius);
-    rg_bv_free(acc);
+    if (w * h == 0) { store64(err_out, RG_ERR_NONE); return out; }
+    # A line of sums is whole groups; the padded line has 2 * radius pixels more.
+    var groups = (w + 3) / 4;
+    var line = groups * _FK_GROUP;
+    var padded = line + 2 * radius * _FK_PIXEL;
+    var kept = klen;
+    if (kept > h) { kept = h; }
+    # rg_bv_zeroed: the last group reads past the padded line's last pixel, into 0s.
+    var scratch = rg_bv_zeroed(padded + kept * line + line + klen * 8);
+    if (scratch == 0) { pixel_buffer_free(out); store64(err_out, RG_ERR_ALLOCATION); return 0; }
+    var pad = rg_bv_data(scratch);
+    var ring = pad + padded;
+    var sums = ring + kept * line;
+    var rows = sums + line;
+
+    var src = pixel_buffer_data(buf);
+    var dst = pixel_buffer_data(out);
+    var stride = w * 4;
+    var done = 0;        # lines that the horizontal pass has been over
+    var y = 0;
+    while (y < h) {
+        var k = 0;
+        while (done < h && done <= y + radius) {
+            _fk_blur_pad(src + done * stride, w, radius, pad);
+            k = 0;
+            while (k < klen) { store64(rows + k * 8, pad + k * _FK_PIXEL); k = k + 1; }
+            _sx_fir_row(rows, kernel, klen, groups, ring + (done % kept) * line);
+            done = done + 1;
+        }
+        k = 0;
+        while (k < klen) {
+            var from = _fk_clampi(y + k - radius, h - 1);
+            store64(rows + k * 8, ring + (from % kept) * line);
+            k = k + 1;
+        }
+        _sx_fir_row(rows, kernel, klen, groups, sums);
+        _fk_blur_store(sums, src + y * stride, dst + y * stride, w);
+        y = y + 1;
+    }
+    rg_bv_free(scratch);
     store64(err_out, RG_ERR_NONE);
     return out;
 }
@@ -304,7 +322,7 @@ fn unsharp_mask(buf, radius, amount, err_out) {
         while (c < 3) {
             var o: f32 = _fk_u8_to_f32(load8(sp + i * 4 + c));
             var b: f32 = _fk_u8_to_f32(load8(bp + i * 4 + c));
-            store8(dp + i * 4 + c, _fk_f32_to_u8(_fk_add(o, _fk_mul(amt, _fk_sub(o, b)))));
+            store8(dp + i * 4 + c, _fk_f32_round_u8(_fk_add(o, _fk_mul(amt, _fk_sub(o, b)))));
             c = c + 1;
         }
         i = i + 1;
@@ -348,7 +366,7 @@ fn vignette(buf, strength) {
             var c = 0;
             while (c < 3) {
                 var v: f32 = f32_from(f64_from(load8(p + i + c)));
-                store8(p + i + c, _fk_f32_to_u8(v * factor));
+                store8(p + i + c, _fk_f32_round_u8(v * factor));
                 c = c + 1;
             }
             x = x + 1;
@@ -579,9 +597,8 @@ fn apply_lut3d(buf, l) {
             # ⚠ ROUND HALF UP, not truncate. Rust's apply_lut3d is
             # `(lr * 255.0 + 0.5).clamp(0.0, 255.0) as u8`. Without the +0.5 a
             # LUT entry of exactly 0.5 gives 127 instead of 128, and half of all
-            # grey levels come out one count low. Note this is NOT the general
-            # convention in filter.rs — `unsharp_mask` and `vignette` genuinely
-            # truncate, so the +0.5 belongs here rather than in _fk_f32_to_u8.
+            # grey levels come out one count low. The sum is an f32 here, as Rust's
+            # is, and not _fk_f32_round_u8's f64.
             store8(q + c, _fk_f32_to_u8(_fk_add(_fk_mul(v, f255), _fk_half())));
             c = c + 1;
         }
@@ -679,7 +696,7 @@ fn noise_gaussian(buf, amount, seed) {
             var g: f32 = _fk_xorshift64_next_gaussian(rng);
             var noise: f32 = _fk_mul(g, scale);
             var v: f32 = _fk_u8_to_f32(load8(p + i * 4 + c));
-            store8(p + i * 4 + c, _fk_f32_to_u8(_fk_add(v, noise)));
+            store8(p + i * 4 + c, _fk_f32_round_u8(_fk_add(v, noise)));
             c = c + 1;
         }
         i = i + 1;

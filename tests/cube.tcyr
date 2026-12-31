@@ -17,6 +17,7 @@
 
 include "src/error.cyr"
 include "src/bytevec.cyr"
+include "src/simd_u8.cyr"
 include "src/pixel.cyr"
 include "src/filter_kernel.cyr"
 include "src/decimal.cyr"

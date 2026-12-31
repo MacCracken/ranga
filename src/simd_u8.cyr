@@ -299,6 +299,206 @@ fn _sx_luma_coef(out, cr, cg, cb) {
     return RG_ERR_NONE;
 }
 
+# ── rows of f32 pixels (SSE2) ────────
+# What the separable blurs (filter_kernel.cyr) are made of. A pixel is four f32s side
+# by side, one vector, and a group is four pixels: 16 bytes of a picture, 64 of f32s.
+# Every product and every sum is rounded by itself, as `*` and `+` between two `: f32`
+# are, so these give the bits of a loop over single channels, on every target.
+# tests/simd_u8.tcyr holds them against such loops.
+
+# `groups` groups of a picture's bytes as f32s. Reads 16 bytes and writes 64 for each.
+fn _sx_u8_to_f32_row(src, dst, groups) {
+    #ifdef CYRIUS_ARCH_X86
+    asm {
+        0x56;                                   # push rsi
+        0x57;                                   # push rdi
+        0x51;                                   # push rcx
+        0x48; 0x8B; 0x75; 0xF8;                 # mov rsi, [rbp-8]  ; src
+        0x48; 0x8B; 0x7D; 0xF0;                 # mov rdi, [rbp-16]  ; dst
+        0x48; 0x8B; 0x4D; 0xE8;                 # mov rcx, [rbp-24]  ; groups
+        0x66; 0x0F; 0xEF; 0xFF;                 # pxor xmm7, xmm7
+        0x48; 0x85; 0xC9;                       # test rcx, rcx
+        0x7E; 0x50;                             # jle done
+        0xF3; 0x0F; 0x6F; 0x06;                 # movdqu xmm0, [rsi]  ; 4 pixels
+        0x66; 0x0F; 0x6F; 0xD0;                 # movdqa xmm2, xmm0
+        0x66; 0x0F; 0x60; 0xC7;                 # punpcklbw xmm0, xmm7  ; pixels 0, 1 as i16
+        0x66; 0x0F; 0x68; 0xD7;                 # punpckhbw xmm2, xmm7  ; pixels 2, 3
+        0x66; 0x0F; 0x6F; 0xC8;                 # movdqa xmm1, xmm0
+        0x66; 0x0F; 0x6F; 0xDA;                 # movdqa xmm3, xmm2
+        0x66; 0x0F; 0x61; 0xC7;                 # punpcklwd xmm0, xmm7  ; each pixel as i32
+        0x66; 0x0F; 0x69; 0xCF;                 # punpckhwd xmm1, xmm7
+        0x66; 0x0F; 0x61; 0xD7;                 # punpcklwd xmm2, xmm7
+        0x66; 0x0F; 0x69; 0xDF;                 # punpckhwd xmm3, xmm7
+        0x0F; 0x5B; 0xC0;                       # cvtdq2ps xmm0, xmm0
+        0x0F; 0x5B; 0xC9;                       # cvtdq2ps xmm1, xmm1
+        0x0F; 0x5B; 0xD2;                       # cvtdq2ps xmm2, xmm2
+        0x0F; 0x5B; 0xDB;                       # cvtdq2ps xmm3, xmm3
+        0x0F; 0x11; 0x07;                       # movups [rdi], xmm0
+        0x0F; 0x11; 0x4F; 0x10;                 # movups [rdi+16], xmm1
+        0x0F; 0x11; 0x57; 0x20;                 # movups [rdi+32], xmm2
+        0x0F; 0x11; 0x5F; 0x30;                 # movups [rdi+48], xmm3
+        0x48; 0x83; 0xC6; 0x10;                 # add rsi, 16
+        0x48; 0x83; 0xC7; 0x40;                 # add rdi, 64
+        0x48; 0xFF; 0xC9;                       # dec rcx
+        0x75; 0xB0;                             # jnz loop
+        0x59;                                   # pop rcx
+        0x5F;                                   # pop rdi
+        0x5E;                                   # pop rsi
+    }
+    #endif
+    #ifndef CYRIUS_ARCH_X86
+    var i = 0;
+    while (i < groups * 16) {
+        store32(dst + i * 4, f32_from(f64_from(load8(src + i))));
+        i = i + 1;
+    }
+    #endif
+    return RG_ERR_NONE;
+}
+
+# out[i] = the sum over the taps, in their order, of row[i] * weight, for the
+# `groups` * 16 f32s of a row. `rows` is a word for each of the `taps`, where its row
+# begins; `weights` an f32 for each.
+fn _sx_fir_row(rows, weights, taps, groups, out) {
+    #ifdef CYRIUS_ARCH_X86
+    asm {
+        0x56;                                   # push rsi  ; taps' rows
+        0x57;                                   # push rdi  ; bytes into the row
+        0x51;                                   # push rcx  ; taps left
+        0x52;                                   # push rdx  ; weights
+        0x31; 0xFF;                             # xor edi, edi
+        0x48; 0x83; 0x7D; 0xE0; 0x00;           # cmp [rbp-32], 0  ; blocks
+        0x7E; 0x7A;                             # jle done
+        0x48; 0x8B; 0x75; 0xF8;                 # mov rsi, [rbp-8]
+        0x48; 0x8B; 0x55; 0xF0;                 # mov rdx, [rbp-16]
+        0x48; 0x8B; 0x4D; 0xE8;                 # mov rcx, [rbp-24]
+        0x0F; 0x57; 0xC0;                       # xorps xmm0, xmm0
+        0x0F; 0x57; 0xC9;                       # xorps xmm1, xmm1
+        0x0F; 0x57; 0xD2;                       # xorps xmm2, xmm2
+        0x0F; 0x57; 0xDB;                       # xorps xmm3, xmm3
+        0xF3; 0x0F; 0x10; 0x22;                 # movss xmm4, [rdx]
+        0x0F; 0xC6; 0xE4; 0x00;                 # shufps xmm4, xmm4, 0
+        0x48; 0x8B; 0x06;                       # mov rax, [rsi]
+        0x48; 0x01; 0xF8;                       # add rax, rdi
+        0x0F; 0x10; 0x28;                       # movups xmm5, [rax]
+        0x0F; 0x59; 0xEC;                       # mulps xmm5, xmm4
+        0x0F; 0x58; 0xC5;                       # addps xmm0, xmm5
+        0x0F; 0x10; 0x68; 0x10;                 # movups xmm5, [rax+16]
+        0x0F; 0x59; 0xEC;                       # mulps xmm5, xmm4
+        0x0F; 0x58; 0xCD;                       # addps xmm1, xmm5
+        0x0F; 0x10; 0x68; 0x20;                 # movups xmm5, [rax+32]
+        0x0F; 0x59; 0xEC;                       # mulps xmm5, xmm4
+        0x0F; 0x58; 0xD5;                       # addps xmm2, xmm5
+        0x0F; 0x10; 0x68; 0x30;                 # movups xmm5, [rax+48]
+        0x0F; 0x59; 0xEC;                       # mulps xmm5, xmm4
+        0x0F; 0x58; 0xDD;                       # addps xmm3, xmm5
+        0x48; 0x83; 0xC6; 0x08;                 # add rsi, 8
+        0x48; 0x83; 0xC2; 0x04;                 # add rdx, 4
+        0x48; 0xFF; 0xC9;                       # dec rcx
+        0x75; 0xBE;                             # jnz tap
+        0x48; 0x8B; 0x45; 0xD8;                 # mov rax, [rbp-40]
+        0x48; 0x01; 0xF8;                       # add rax, rdi
+        0x0F; 0x11; 0x00;                       # movups [rax], xmm0
+        0x0F; 0x11; 0x48; 0x10;                 # movups [rax+16], xmm1
+        0x0F; 0x11; 0x50; 0x20;                 # movups [rax+32], xmm2
+        0x0F; 0x11; 0x58; 0x30;                 # movups [rax+48], xmm3
+        0x48; 0x83; 0xC7; 0x40;                 # add rdi, 64
+        0x48; 0xFF; 0x4D; 0xE0;                 # dec [rbp-32]
+        0x75; 0x86;                             # jnz block
+        0x5A;                                   # pop rdx
+        0x59;                                   # pop rcx
+        0x5F;                                   # pop rdi
+        0x5E;                                   # pop rsi
+    }
+    #endif
+    #ifndef CYRIUS_ARCH_X86
+    memset(out, 0, groups * 64);
+    var splat[64];
+    var t = 0;
+    while (t < taps) {
+        var row = load64(rows + t * 8);
+        var k = 0;
+        while (k < 16) { store32(&splat + k * 4, load32(weights + t * 4)); k = k + 1; }
+        var at = 0;
+        while (at < groups * 64) {
+            # Two roundings, on NEON too.
+            f32v_fmadd(out + at, row + at, &splat, out + at, 16);
+            at = at + 64;
+        }
+        t = t + 1;
+    }
+    #endif
+    return RG_ERR_NONE;
+}
+
+# `groups` groups of f32s, each from 0 to below 32,768, as a picture's bytes: rounded
+# half up (0.5 is added in f32), and 255 for what is above. The fourth f32 of a pixel
+# isn't looked at: its alpha is that of the pixels at `keep`.
+fn _sx_f32_to_rgb_row(src, keep, dst, groups) {
+    #ifdef CYRIUS_ARCH_X86
+    asm {
+        0x56;                                   # push rsi
+        0x57;                                   # push rdi
+        0x51;                                   # push rcx
+        0x52;                                   # push rdx
+        0x48; 0x8B; 0x75; 0xF8;                 # mov rsi, [rbp-8]  ; src
+        0x48; 0x8B; 0x55; 0xF0;                 # mov rdx, [rbp-16]  ; keep
+        0x48; 0x8B; 0x7D; 0xE8;                 # mov rdi, [rbp-24]  ; dst
+        0x48; 0x8B; 0x4D; 0xE0;                 # mov rcx, [rbp-32]  ; groups
+        0xB8; 0x00; 0x00; 0x00; 0x3F;           # mov eax, 0x3F000000
+        0x66; 0x0F; 0x6E; 0xF8;                 # movd xmm7, eax
+        0x0F; 0xC6; 0xFF; 0x00;                 # shufps xmm7, xmm7, 0  ; 0.5
+        0x66; 0x0F; 0x76; 0xF6;                 # pcmpeqd xmm6, xmm6
+        0x66; 0x0F; 0x72; 0xF6; 0x18;           # pslld xmm6, 24  ; the alpha bytes
+        0x48; 0x85; 0xC9;                       # test rcx, rcx
+        0x7E; 0x60;                             # jle done
+        0x0F; 0x10; 0x06;                       # movups xmm0, [rsi]
+        0x0F; 0x10; 0x4E; 0x10;                 # movups xmm1, [rsi+16]
+        0x0F; 0x10; 0x56; 0x20;                 # movups xmm2, [rsi+32]
+        0x0F; 0x10; 0x5E; 0x30;                 # movups xmm3, [rsi+48]
+        0x0F; 0x58; 0xC7;                       # addps xmm0, xmm7
+        0x0F; 0x58; 0xCF;                       # addps xmm1, xmm7
+        0x0F; 0x58; 0xD7;                       # addps xmm2, xmm7
+        0x0F; 0x58; 0xDF;                       # addps xmm3, xmm7
+        0xF3; 0x0F; 0x5B; 0xC0;                 # cvttps2dq xmm0, xmm0
+        0xF3; 0x0F; 0x5B; 0xC9;                 # cvttps2dq xmm1, xmm1
+        0xF3; 0x0F; 0x5B; 0xD2;                 # cvttps2dq xmm2, xmm2
+        0xF3; 0x0F; 0x5B; 0xDB;                 # cvttps2dq xmm3, xmm3
+        0x66; 0x0F; 0x6B; 0xC1;                 # packssdw xmm0, xmm1
+        0x66; 0x0F; 0x6B; 0xD3;                 # packssdw xmm2, xmm3
+        0x66; 0x0F; 0x67; 0xC2;                 # packuswb xmm0, xmm2  ; 4 pixels, their alpha's sum in its byte
+        0xF3; 0x0F; 0x6F; 0x22;                 # movdqu xmm4, [rdx]
+        0x66; 0x0F; 0xDB; 0xE6;                 # pand xmm4, xmm6  ; keep's alpha
+        0x66; 0x0F; 0x6F; 0xEE;                 # movdqa xmm5, xmm6
+        0x66; 0x0F; 0xDF; 0xE8;                 # pandn xmm5, xmm0  ; the colours
+        0x66; 0x0F; 0xEB; 0xEC;                 # por xmm5, xmm4
+        0xF3; 0x0F; 0x7F; 0x2F;                 # movdqu [rdi], xmm5
+        0x48; 0x83; 0xC6; 0x40;                 # add rsi, 64
+        0x48; 0x83; 0xC2; 0x10;                 # add rdx, 16
+        0x48; 0x83; 0xC7; 0x10;                 # add rdi, 16
+        0x48; 0xFF; 0xC9;                       # dec rcx
+        0x75; 0xA0;                             # jnz loop
+        0x5A;                                   # pop rdx
+        0x59;                                   # pop rcx
+        0x5F;                                   # pop rdi
+        0x5E;                                   # pop rsi
+    }
+    #endif
+    #ifndef CYRIUS_ARCH_X86
+    var half: f32 = f32_from(0.5);
+    var i = 0;
+    while (i < groups * 16) {
+        var v: f32 = load32(src + i * 4);
+        var r: f32 = v + half;
+        var b = _rg_f32_sat_u8(r);
+        if (i % 4 == 3) { b = load8(keep + i); }
+        store8(dst + i, b);
+        i = i + 1;
+    }
+    #endif
+    return RG_ERR_NONE;
+}
+
 # ── Porter-Duff source-over row (SSE2) ────────
 # Normal-mode blend of `pairs` groups of TWO RGBA8 pixels, src over dst,
 # in place over dst.

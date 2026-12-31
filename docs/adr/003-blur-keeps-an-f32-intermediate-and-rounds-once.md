@@ -90,3 +90,14 @@ and `median` are separate code and are not changed by this ADR.
   faster, since it keeps the byte-to-float conversion in the vertical pass.
 - **Renormalise the kernel in f64 so it sums to exactly 1.** This fixes neither
   problem: the truncation between passes stays, and it is the larger error.
+
+## Amendment — 2.5.1 (2026-12-31): the intermediate is a ring of lines
+
+The decision stands, and so do the bytes. What changed is how the passes run:
+- They go over a whole line at a time, four f32s for each pixel, one vector (`_sx_fir_row` and its neighbours in
+  `src/simd_u8.cyr`). Each channel still adds its taps in the kernel's order, with a rounding after each product and
+  each sum. `tests/filter_kernel.tcyr` has the plain loop over single channels and compares 400 blurs with it.
+- The horizontal pass keeps only the lines that the vertical one still reads, 2 · radius + 1 of them or all when the
+  picture has fewer. So the scratch is no longer 12 bytes per pixel: at 1080p and a radius of 3 it is 0.3 MB instead of
+  24.9 MB.
+- `_fk_blur_pass_h` and `_fk_blur_pass_v` are gone; `_fk_separable_blur` does both.
