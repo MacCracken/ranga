@@ -5,6 +5,15 @@
 
 ## Version
 
+**2.5.3**: what salai's port asked for, the second part.
+- **Scaling and transforms round to the nearest byte**
+  ([ADR 011](../adr/011-sampling-rounds-to-the-nearest-byte.md)): `resize`, `affine_transform` and
+  `perspective_transform` with the bilinear and bicubic filters. They dropped the fraction, as Rust
+  does. `resize` decides each byte on the exact value, and its bicubic filter takes a quarter of
+  the time that it did.
+- **`oklab_to_srgba`** is new: the bytes nearest to an Oklab colour.
+- Three items move from Parity to Improved. No dependency or pin changed.
+
 **2.5.2**: what salai's port asked for.
 - **Oklab is the f32 nearest to the exact result, both ways**
   ([ADR 010](../adr/010-oklab-is-the-nearest-f32.md)). In f32s, as Rust has it, two thirds of the
@@ -185,10 +194,10 @@ Cyrius port: **15,247 lines** across 24 modules plus `main.cyr`, bundled to
 | `bytevec.cyr` | 223 | — (internalized, see plan §3) |
 | `simd_u8.cyr` | 631 | — (hand-encoded SSE2 kernels) |
 | `pixel.cyr` | 520 | `pixel.rs` |
-| `color.cyr` | 1,317 | `color.rs` |
+| `color.cyr` | 1,412 | `color.rs` |
 | `composite.cyr` | 728 | `composite.rs` |
 | `histogram.cyr` | 520 | `histogram.rs` |
-| `transform.cyr` | 906 | `transform.rs` |
+| `transform.cyr` | 1,015 | `transform.rs` |
 | `filter_point.cyr` | 675 | `filter.rs` (split) |
 | `filter_kernel.cyr` | 1,124 | `filter.rs` (split) |
 | `decimal.cyr` | 486 | — (exact decimal↔float: what core::num and ryu/zmij gave Rust) |
@@ -217,13 +226,13 @@ Line counts are the ones `cyrius distlib` reports.
 
 | Bundle | Lines | Contents |
 | --- | ---: | --- |
-| `dist/ranga.cyr` | 11,216 | core, no external deps |
-| `dist/ranga-spectral.cyr` | 11,384 | core + `spectral.cyr` (needs prakash) |
-| `dist/ranga-hwaccel.cyr` | 11,427 | core + `hwaccel.cyr` (needs ai-hwaccel) |
-| `dist/ranga-gpu.cyr` | 14,853 | core + the six `gpu_*` modules (needs mabda 4.4.0 or later and cyrius 6.7.21 or later) |
+| `dist/ranga.cyr` | 11,420 | core, no external deps |
+| `dist/ranga-spectral.cyr` | 11,588 | core + `spectral.cyr` (needs prakash) |
+| `dist/ranga-hwaccel.cyr` | 11,631 | core + `hwaccel.cyr` (needs ai-hwaccel) |
+| `dist/ranga-gpu.cyr` | 15,057 | core + the six `gpu_*` modules (needs mabda 4.4.0 or later and cyrius 6.7.21 or later) |
 
 At 2.4.0 each bundle gained 2,748 lines: the three new modules and the record surface.
-The `.deps` sidecars did not change then, nor at 2.5.0, 2.5.1, which adds 230 lines, or 2.5.2, which adds 128.
+The `.deps` sidecars did not change then, nor at 2.5.0, 2.5.1, which adds 230 lines, 2.5.2, which adds 128, or 2.5.3, which adds 204.
 
 A toolchain older than 6.7.23 still builds the core bundle, but ignores 12 of the 26
 `#inline` marks added at 2.5.0 and prints a warning for each. The gpu bundle needs 6.7.21,
@@ -257,7 +266,7 @@ before the tag.
 
 ## Tests
 
-**3,119 assertions across 27 suites, 0 failures, on an AMD host** (3,101 at 2.5.1; 3,082 at 2.5.0; 2,839
+**3,156 assertions across 27 suites, 0 failures, on an AMD host** (3,119 at 2.5.2; 3,101 at 2.5.1; 3,082 at 2.5.0; 2,839
 across 26 at 2.4.0; 2,268 across 24 at 2.3.3; 1,971 across 19 at 2.2.0). 208 of them are GPU
 assertions that run only when an AMD or NVIDIA context opens: 23 in `gpu.tcyr`, 50 in
 `gpu_kernels.tcyr`, 127 in `gpu_pipeline.tcyr` and 8 in `gpu_spirv.tcyr`. A host without
@@ -297,10 +306,10 @@ its 55 exact groups (about 2.1 million values, checked by digest with no `cargo`
 
 | Suite | Assertions |
 | --- | ---: |
+| `color.tcyr` | 312 |
 | `icc.tcyr` | 306 |
-| `color.tcyr` | 302 |
+| `transform.tcyr` | 234 |
 | `cube.tcyr` | 212 |
-| `transform.tcyr` | 207 |
 | `gpu_pipeline.tcyr` | 183 |
 | `filter_point.tcyr` | 182 |
 | `composite.tcyr` | 168 |
@@ -332,9 +341,9 @@ its 55 exact groups (about 2.1 million values, checked by digest with no `cargo`
 `cyrius fuzz --poison` runs them under allocator redzones in about 10 s, in CI too. A
 failure prints the seed that replays it.
 
-**Differential oracle:** `scripts/oracle/run.sh` compares 2,116,558 values across 61
+**Differential oracle:** `scripts/oracle/run.sh` compares 2,116,558 values across 64
 groups against the Rust 1.0.1 crate, and CI runs it. It is clean apart from its
-accepted groups: ADR 002's three, ADR 004's `bilateral`, and ADR 008's
+accepted groups: ADR 002's three, ADR 004's `bilateral`, ADR 011's three, and ADR 008's
 `serde_dec.f64` and `serde_long.f64`.
 
 Since 2.4.0 the `serde` groups also run serde_json 1.0.151, the version rust-old
@@ -392,12 +401,12 @@ the same global before the read, but the shadowing was real. They are now
 
 ## Parity
 
-**Review of 2026-11-02 (at 2.1.1), 303 Rust public items, updated through 2.5.2:**
+**Review of 2026-11-02 (at 2.1.1), 303 Rust public items, updated through 2.5.3:**
 
 | Status | Count | At 2.3.3 |
 | --- | ---: | ---: |
-| Parity | 214 | 207 |
-| Improved on Rust | 32 | 9 |
+| Parity | 211 | 207 |
+| Improved on Rust | 35 | 9 |
 | Divergent, documented | 28 | 29 |
 | Partial | 9 | 19 |
 | Missing | 14 | 33 |

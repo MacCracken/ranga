@@ -2,6 +2,42 @@
 
 ## [Unreleased]
 
+## [2.5.3] - 2027-01-01
+
+A picture doesn't get darker when it is scaled, rotated or warped. salai's port asked for it.
+The bilinear and bicubic filters give other bytes than 2.5.2, by 0 or +1; nothing else does.
+One function is new. No dependency or pin changed.
+
+### Added
+
+- **`oklab_to_srgba(c)`**: an Oklab colour as sRGB, each channel the byte nearest to the exact
+  one. The way through `oklab_to_lin_rgba` rounds twice: 236 of 14,855 channels that were
+  made to lie near a border came out a byte off.
+
+### Changed
+
+- **`resize`, `affine_transform` and `perspective_transform` round to the nearest byte**, half
+  up, with `SF_BILINEAR` and `SF_BICUBIC`
+  ([ADR 011](docs/adr/011-sampling-rounds-to-the-nearest-byte.md)). They dropped the fraction,
+  as Rust does.
+  - A smaller picture was 0.44 of a level darker on average, and a flat area could lose a
+    level: a uniform 77 became 76.
+  - `resize` decides each byte on the exact value, for results up to 65,537 pixels wide and
+    high. The two transforms round the f64 that they have.
+  - `SF_NEAREST` copies pixels, as before. Whoever holds bytes of the other two in a test has
+    to renew them.
+
+### Performance
+
+The least of three runs each, in turn with 2.5.2, 1080p to 720p, by the clock on the wall. The
+host was busy (a load average of 25); read the ratios.
+
+| | 2.5.2 | 2.5.3 | |
+|---|---:|---:|---:|
+| `resize`, bicubic | 2,068 ms | 531 ms | 3.9× faster |
+| `resize`, bilinear | 131 ms | 102 ms | 1.3× faster |
+| `affine_transform`, bilinear | 129 ms | 137 ms | 1.06× slower |
+
 ## [2.5.2] - 2027-01-01
 
 A grey has no tint in Oklab any more. salai's port asked for it. Oklab and Oklch values move in their last

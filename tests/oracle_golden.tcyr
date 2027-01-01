@@ -10,8 +10,8 @@
 # That covers about 2.1 million values, including the transition points that pin
 # every f32 → byte conversion on all of [0, 1]. One digest mismatch means at least
 # one value moved. Run ./scripts/oracle/run.sh to see which, while rust-old/ exists.
-# The three groups ADR 002 accepts within 2 ULP are not exact by design, so their
-# bound is checked only by the live oracle.
+# The nine groups that an ADR accepts within a bound (three by ADR 002, and those of ADRs 004,
+# 008 and 011) are not exact by design, so their bound is checked only by the live oracle.
 #
 # Regenerate the digests only after a deliberate, reviewed change:
 #   ./scripts/oracle/run.sh

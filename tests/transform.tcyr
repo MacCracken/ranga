@@ -293,12 +293,12 @@ assert_eq(chan(rb, 0, 0), 0, "bilinear corner (0,0) is exact");
 assert_eq(chan(rb, 2, 0), 100, "bilinear corner (2,0) is exact");
 assert_eq(chan(rb, 6, 0), 200, "bilinear corner (0,2) is exact");
 assert_eq(chan(rb, 8, 0), 255, "bilinear corner (2,2) is exact");
-# Midpoints and centre, from the oracle: row0 = [0,50,100], row1 = [100,138,177].
+# Midpoints and centre: row0 = [0, 50, 100], row1 = [100, 138.75, 177.5].
 assert_eq(chan(rb, 1, 0), 50, "bilinear top midpoint is 50");
 assert_eq(chan(rb, 3, 0), 100, "bilinear left midpoint is 100");
-# The centre is 138.75 and `as u8` TRUNCATES — 138, not 139. A +0.5 rounding
-# term here would give 139, so this pins the truncation.
-assert_eq(chan(rb, 4, 0), 138, "bilinear centre truncates 138.75 to 138, not 139");
+# The centre is 138.75, and the nearest byte 139. Rust's `as u8` makes 138 of it (ADR 011).
+assert_eq(chan(rb, 4, 0), 139, "the bilinear centre, 138.75, is 139");
+assert_eq(chan(rb, 5, 0), 178, "and the right midpoint, 177.5, is 178");
 pixel_buffer_free(rb);
 
 # A 1:1 resize is the identity for every filter — an identity assertion that
@@ -314,22 +314,75 @@ assert_eq(chan(ridc, 0, 0), 0, "1:1 bicubic preserves pixel 0");
 assert_eq(chan(ridc, 3, 0), 255, "1:1 bicubic preserves pixel 3");
 pixel_buffer_free(ridc);
 
-# A uniform image through bicubic: the corners come back exact, the interior
-# does NOT, and that is correct Rust behaviour rather than a defect.
-#
-# The four cubic weights sum to exactly 1.0 in isolation, so "a uniform image is
-# unchanged" looks like a safe identity — it is not. After sixteen
-# multiply-accumulates at the 3/7 ratios this resize produces, the interior
-# accumulator lands on 76.99999999999996, and `as u8` TRUNCATES it to 76. The
-# oracle confirms Rust produces exactly the same 76. Asserting 77 here would
-# have meant "fixing" correct code, so both values are pinned deliberately.
+# A uniform image stays what it is, through both filters and at any size. The weights of the cubic kernel sum to 1, but
+# their products in f64s land on 76.99999999999996 for a 77, and dropping the fraction, as Rust does, makes 76 of that
+# (ADR 011).
 var suni = pixel_buffer_zeroed(4, 4, PF_RGBA8, err);
-rg_bv_fill(pixel_buffer_bv(suni), 77);
-var runi = resize(suni, 8, 8, SF_BICUBIC, err);
-assert_eq(chan(runi, 0, 0), 77, "bicubic corner is exact at 77 (accumulator lands on 77.0)");
-assert_eq(chan(runi, 27, 0), 76, "bicubic interior truncates 76.99999999999996 to 76, matching Rust");
-assert_eq(chan(runi, 63, 0), 77, "bicubic last pixel is exact at 77");
-pixel_buffer_free(runi);
+var ugrey = 0;
+var uwrong = 0;
+while (ugrey < 256) {
+    rg_bv_fill(pixel_buffer_bv(suni), ugrey);
+    var uf = SF_BILINEAR;
+    while (uf <= SF_BICUBIC) {
+        var runi = resize(suni, 8, 3 + ugrey % 9, uf, err);
+        var ui = 0;
+        while (ui < pixel_buffer_len(runi)) {
+            if (load8(pixel_buffer_data(runi) + ui) != ugrey) { uwrong = uwrong + 1; }
+            ui = ui + 1;
+        }
+        pixel_buffer_free(runi);
+        uf = uf + 1;
+    }
+    ugrey = ugrey + 1;
+}
+assert_eq(uwrong, 0, "all 256 greys stay the grey they are, bilinear and bicubic");
+
+# Every byte is the one nearest to the exact value, half up. 4 to 7 pixels puts a sample halfway between two of the
+# source: 10 and 11 make 10.5, and that 11; 3 and 1 make 2.
+var shalf = pixel_buffer_zeroed(4, 1, PF_RGBA8, err);
+put(shalf, 0, 10, 3, 0, 255);
+put(shalf, 1, 11, 1, 1, 255);
+put(shalf, 2, 11, 1, 0, 254);
+put(shalf, 3, 20, 1, 255, 255);
+var rhalf = resize(shalf, 7, 1, SF_BILINEAR, err);
+assert_eq(chan(rhalf, 1, 0), 11, "10.5 rounds up");
+assert_eq(chan(rhalf, 1, 1), 2, "and 2 is 2");
+assert_eq(chan(rhalf, 3, 2), 1, "0.5 is 1");
+assert_eq(chan(rhalf, 5, 2), 128, "127.5 is 128");
+assert_eq(chan(rhalf, 3, 3), 255, "254.5 is 255");
+pixel_buffer_free(rhalf);
+# (-10 + 9 * 11 + 9 * 11 - 20) / 16 = 10.5, and (-3 + 9 + 9 - 1) / 16 = 0.875 by the cubic kernel.
+var rcub = resize(shalf, 7, 1, SF_BICUBIC, err);
+assert_eq(chan(rcub, 3, 0), 11, "10.5 by the cubic kernel, which whole numbers decide");
+assert_eq(chan(rcub, 3, 1), 1, "0.875 is 1");
+assert_eq(chan(rcub, 5, 2), 127, "(-1 + 0 + 9 * 255 - 255) / 16 = 127.44 is 127");
+pixel_buffer_free(rcub);
+# Five pixels to four: 100 and 101 at two thirds are 100.67.
+var sfive = pixel_buffer_zeroed(5, 1, PF_RGBA8, err);
+put(sfive, 0, 100, 0, 0, 255);
+put(sfive, 1, 100, 0, 0, 255);
+put(sfive, 2, 100, 0, 0, 255);
+put(sfive, 3, 101, 0, 0, 255);
+put(sfive, 4, 101, 0, 0, 255);
+var rfive = resize(sfive, 4, 1, SF_BILINEAR, err);
+assert_eq(chan(rfive, 2, 0), 101, "100.67 is 101");
+pixel_buffer_free(rfive); pixel_buffer_free(sfive); pixel_buffer_free(shalf);
+
+# The sum in two words that decides the cubic kernel's borders.
+var wide = fl_alloc(16);
+store64(wide, 0); store64(wide + 8, 0);
+_tf_add_product(wide, 0x7FFFFFFFFFFFFFFF, 0x7FFFFFFFFFFFFFFF);
+assert_eq(load64(wide) == 1 && load64(wide + 8) == 0x3FFFFFFFFFFFFFFF, 1, "a product of 126 bits");
+_tf_add_product(wide, 0 - 0x7FFFFFFFFFFFFFFF, 0x7FFFFFFFFFFFFFFF);
+assert_eq(load64(wide) == 0 && load64(wide + 8) == 0, 1, "and its opposite make 0");
+_tf_add_product(wide, 0 - 3, 5);
+assert_eq(load64(wide) == 0 - 15 && load64(wide + 8) == 0 - 1, 1, "-15 has its sign in both words");
+_tf_add_product(wide, 0 - 4, 0 - 4);
+assert_eq(load64(wide) == 1 && load64(wide + 8) == 0, 1, "a carry goes into the upper word");
+fl_free(wide);
+assert_eq(_tf_f64_to_u8(0x3FDFFFFFFFFFFFFF), 0, "the f64 below a half is 0, and adding a half to it would make 1");
+assert_eq(_tf_f64_to_u8(0.5) * 1000 + _tf_f64_to_u8(254.5), 1255, "halves go up");
+assert_eq(_tf_f64_to_u8(0x7FF8000000000000) + _tf_f64_to_u8(f64_neg(3.0)), 0, "a NaN is 0, and so is what is below it");
 
 # Degenerate dimensions. 1.0.0 added the SOURCE half of this guard: a 0-width
 # source previously underflowed `sh - 1` as a usize and indexed wild.
@@ -435,6 +488,13 @@ var at2 = affine_transform(src4, tr1, 4, 4, SF_NEAREST, err);
 assert_eq(chan(at2, 1, 0), 0, "translate +1 moves source pixel 0 to index 1");
 assert_eq(chan(at2, 0, 3), 0, "the exposed column is transparent black (alpha 0)");
 pixel_buffer_free(at2);
+
+# The first pixel's centre comes from (0.25, 0.5): 2.5 in the first row and 42.5 in the second, so 22.5.
+var trh = affine_translate(0.25, 0.0);
+var ath = affine_transform(src4, trh, 4, 4, SF_BILINEAR, err);
+assert_eq(chan(ath, 0, 0), 23, "bilinear affine rounds 22.5 to 23, where Rust drops the half (ADR 011)");
+pixel_buffer_free(ath);
+affine_free(trh);
 
 var singt = affine_new(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
 assert_eq(affine_transform(src4, singt, 4, 4, SF_NEAREST, err), 0, "a singular affine is rejected");
@@ -564,6 +624,12 @@ while (n < 16) {
 }
 assert_eq(psame, 1, "an identity perspective reproduces the source pixel for pixel");
 pixel_buffer_free(ptr);
+
+var pt_quarter = perspective_new(1.0, 0.0, 0.25, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0);
+var pq = perspective_transform(src4, pt_quarter, 4, 4, SF_BILINEAR, err);
+assert_eq(chan(pq, 0, 0), 23, "and so does bilinear perspective");
+pixel_buffer_free(pq);
+perspective_free(pt_quarter);
 
 # THE 1.0.0 NaN FIX. This matrix is its own inverse's degenerate case: the
 # inverse sends a whole column to w ~ 0, so perspective_apply returns NaN
@@ -727,6 +793,92 @@ assert_eq(perspective_eq(0, pm), 0, "a null Perspective equals nothing");
 assert_eq(perspective_clone(0), 0, "and cloning null gives null");
 perspective_free(pc);
 perspective_free(pm);
+
+# Every byte of 360 small resizes, digested (FNV-1a). The digests are of the bytes nearest to the exact values, worked
+# out in whole numbers by another program. 1,085 bilinear and 230 bicubic bytes lie exactly between two.
+var dg_s = 88172645463325252;
+fn dg_next() {
+    dg_s = dg_s ^ (dg_s << 13);
+    dg_s = dg_s ^ (dg_s >> 7);
+    dg_s = dg_s ^ (dg_s << 17);
+    return dg_s;
+}
+fn dg_fold(h, b) {
+    if (b == 0) { return 0; }
+    var n = pixel_buffer_width(b) * pixel_buffer_height(b) * 4;
+    var i = 0;
+    while (i < n) {
+        h = (h ^ load8(pixel_buffer_data(b) + i)) * 0x100000001B3;
+        i = i + 1;
+    }
+    return h;
+}
+fn dg_run() {
+    var failed: i64[1];
+    var lin = 0xCBF29CE484222325;
+    var cub = lin;
+    var i = 0;
+    while (i < 360) {
+        var r = dg_next() >> 16;
+        var sw = 1 + r % 7;
+        var sh = 1 + (r >> 8) % 7;
+        var nw = 1 + (r >> 16) % 12;
+        var nh = 1 + (r >> 24) % 12;
+        if (i % 3 == 1) { sh = 1; nh = 1; }
+        if (i % 3 == 2) { sw = 1; nw = 1; }
+        var b = pixel_buffer_zeroed(sw, sh, PF_RGBA8, &failed);
+        var k = 0;
+        while (k < sw * sh * 4) {
+            store8(pixel_buffer_data(b) + k, dg_next() >> 40);
+            k = k + 1;
+        }
+        var l = resize(b, nw, nh, SF_BILINEAR, &failed);
+        var c = resize(b, nw, nh, SF_BICUBIC, &failed);
+        lin = dg_fold(lin, l);
+        cub = dg_fold(cub, c);
+        pixel_buffer_free(l);
+        pixel_buffer_free(c);
+        pixel_buffer_free(b);
+        i = i + 1;
+    }
+    assert_eq(lin, 0x0AD3BF50F9107A56, "bilinear: 360 resizes, each byte the nearest");
+    assert_eq(cub, 0xC720B026DDF1B865, "bicubic: 360 resizes, each byte the nearest");
+    return 0;
+}
+test_group("resize: digests of exact bytes");
+dg_run();
+
+# Sample x of a row of four greys made `wide` pixels wide.
+fn row_byte(wide, x, a, b, c, d, filter) {
+    var failed: i64[1];
+    var v: i64[4];
+    v[0] = a; v[1] = b; v[2] = c; v[3] = d;
+    var n = 4;
+    if (c < 0) { n = 2; }
+    var src = pixel_buffer_zeroed(n, 1, PF_RGBA8, &failed);
+    var i = 0;
+    while (i < n * 4) {
+        store8(pixel_buffer_data(src) + i, v[i / 4]);
+        i = i + 1;
+    }
+    var out = resize(src, wide, 1, filter, &failed);
+    var got = load8(pixel_buffer_data(out) + x * 4);
+    pixel_buffer_free(out);
+    pixel_buffer_free(src);
+    return got;
+}
+test_group("resize: where f64s alone are wrong");
+# Exactly between two bytes, and the f64s come out a hair below.
+assert_eq(row_byte(15, 5, 185, 196, 26, 249, SF_BICUBIC), 189, "15 wide, pixel 5: half up");
+assert_eq(row_byte(15, 9, 249, 88, 124, 175, SF_BICUBIC), 121, "15 wide, pixel 9: half up");
+assert_eq(row_byte(19, 7, 45, 23, 134, 12, SF_BICUBIC), 37, "19 wide, pixel 7: half up");
+assert_eq(row_byte(19, 11, 61, 61, 150, 250, SF_BICUBIC), 134, "19 wide, pixel 11: half up");
+# As little below the middle as there is: 1 part in 2 (wide - 1)^3, where the f64s can't tell.
+assert_eq(row_byte(1502, 542, 3, 61, 39, 164, SF_BICUBIC), 61, "1502 wide, pixel 542: not up");
+assert_eq(row_byte(2000, 675, 72, 55, 0, 249, SF_BICUBIC), 54, "2000 wide, pixel 675: not up");
+assert_eq(row_byte(1202, 441, 162, 162, 216, 5, SF_BICUBIC), 166, "1202 wide, pixel 441: not up");
+# 49/98 of 1 is a half, and 98 times the f64 next to 1/98 is below 1.
+assert_eq(row_byte(99, 49, 0, 1, -1, 0, SF_BILINEAR), 1, "99 wide, bilinear: half up");
 
 test_group("memory");
 assert_eq(fl_poison_violations(), 0, "no write past a block or after its free");

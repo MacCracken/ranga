@@ -974,23 +974,29 @@ fn _rg_ok_lin_exact(c) {
     var x: f64[3];
     var y: f64[3];
     var z: f64[3];
-    _rg_ok_set(&x, f32_to(load32(c)));
-    _rg_ok_set(&y, f32_to(load32(c + 4)));
-    _rg_ok_set(&z, f32_to(load32(c + 8)));
+    _rg_ok_lin_rows(c, &x, &y, &z);
+    return lin_rgba_new(_rg_ok_f32(&x, _RG_OK_LIN), _rg_ok_f32(&y, _RG_OK_LIN), _rg_ok_f32(&z, _RG_OK_LIN),
+      f32_from(F64_ONE));
+}
+
+# Red, green and blue in three f64s each, 10^40 times as much.
+fn _rg_ok_lin_rows(c, x: *f64, y: *f64, z: *f64) {
+    _rg_ok_set(x, f32_to(load32(c)));
+    _rg_ok_set(y, f32_to(load32(c + 4)));
+    _rg_ok_set(z, f32_to(load32(c + 8)));
     var l: f64[3];
     var m: f64[3];
     var s: f64[3];
-    _rg_ok_row(&l, 10000000000.0, &x, 3963377774.0, &y, 2158037573.0, &z);
-    _rg_ok_row(&m, 10000000000.0, &x, -1055613458.0, &y, -638541728.0, &z);
-    _rg_ok_row(&s, 10000000000.0, &x, -894841775.0, &y, -12914855480.0, &z);
+    _rg_ok_row(&l, 10000000000.0, x, 3963377774.0, y, 2158037573.0, z);
+    _rg_ok_row(&m, 10000000000.0, x, -1055613458.0, y, -638541728.0, z);
+    _rg_ok_row(&s, 10000000000.0, x, -894841775.0, y, -12914855480.0, z);
     _rg_ok_cube(&l);
     _rg_ok_cube(&m);
     _rg_ok_cube(&s);
-    _rg_ok_row(&x, 40767416621.0, &l, -33077115913.0, &m, 2309699292.0, &s);
-    _rg_ok_row(&y, -12684380046.0, &l, 26097574011.0, &m, -3413193965.0, &s);
-    _rg_ok_row(&z, -41960863.0, &l, -7034186147.0, &m, 17076147010.0, &s);
-    return lin_rgba_new(_rg_ok_f32(&x, _RG_OK_LIN), _rg_ok_f32(&y, _RG_OK_LIN), _rg_ok_f32(&z, _RG_OK_LIN),
-      f32_from(F64_ONE));
+    _rg_ok_row(x, 40767416621.0, &l, -33077115913.0, &m, 2309699292.0, &s);
+    _rg_ok_row(y, -12684380046.0, &l, 26097574011.0, &m, -3413193965.0, &s);
+    _rg_ok_row(z, -41960863.0, &l, -7034186147.0, &m, 17076147010.0, &s);
+    return 0;
 }
 
 # Euclidean modulo — Rust's rem_euclid, which unlike `%` always returns a
@@ -1113,6 +1119,95 @@ fn _rg_ok_light(byte): f64 {
 #must_use
 fn srgba_to_oklab(c) {
     return _rg_ok_lab(_rg_ok_light(load8(c)), _rg_ok_light(load8(c + 1)), _rg_ok_light(load8(c + 2)));
+}
+
+# ── Oklab to bytes ────────
+# Rust has no way from Oklab to sRGB but through a LinRgba, whose f32s round a first time, and colours whose light lies
+# at the border between two bytes can come out a byte off (ADR 011).
+
+# What the light x, which is from 0 to 1, is in sRGB (IEC 61966-2-1), from 0 to 255.
+#must_use
+fn _rg_ok_value(x: f64): f64 {
+    if (x <= 0.0031308) { return 255.0 * 12.92 * x; }
+    return 255.0 * (1.055 * ganita_f64_pow_cr(x, 0.4166666666666667) - 0.055);
+}
+
+# The byte nearest to that, or -1 when x, which is off by up to 2^-24 of itself, leaves it open. An error of x moves
+# the value by less than 2^-17.
+#must_use
+fn _rg_ok_byte(x: f64) {
+    var v: f64 = _rg_ok_value(x);
+    var k = f64_to(v);
+    var past: f64 = v - f64_from(k) - 0.5;
+    if (f64_abs(past) < 0.0000152587890625) { return 0 - 1; }
+    return k + (past > 0.0);
+}
+
+# Whether a light t / 10^40, in three f64s, is at the border between the bytes k and k + 1 or above it. The border is at
+# (k + 1/2) / 255 in sRGB. Up to 0.04045, which is for k up to 9, its light is that / 12.92, and above b^(12/5) with
+# b = (1000 k + 14525) / 269025. So the fifth power of the light and the twelfth of b tell, and no root is needed.
+#must_use
+fn _rg_ok_reaches(t: *f64, k) {
+    var x: f64[3];
+    var b: f64[3];
+    var h, e = _gcr_two_prod(10000000000000000000000.0, 1000000000000000000.0);      # 10^22 and 10^18 are f64s
+    _gcr_td_div(t[0], t[1], t[2], h, e, 0.0, &x);
+    if (k < 10) {
+        var a0, a1, a2 = _gcr_td_mul_d(x[0], x[1], x[2], 32946.0);
+        _rg_ok_take(&x, a0, a1, a2, f64_from(10 * k + 5), 0.0, 0.0);
+        return x[0] >= 0.0;
+    }
+    _gcr_td_div(f64_from(1000 * k + 14525), 0.0, 0.0, 269025.0, 0.0, 0.0, &b);
+    var x0, x1, x2 = _gcr_td_mul(x[0], x[1], x[2], x[0], x[1], x[2]);
+    var y0, y1, y2 = _gcr_td_mul(x0, x1, x2, x0, x1, x2);
+    var z0, z1, z2 = _gcr_td_mul(y0, y1, y2, x[0], x[1], x[2]);
+    _rg_ok_cube(&b);
+    var c0, c1, c2 = _gcr_td_mul(b[0], b[1], b[2], b[0], b[1], b[2]);
+    var d0, d1, d2 = _gcr_td_mul(c0, c1, c2, c0, c1, c2);
+    _rg_ok_take(&x, z0, z1, z2, d0, d1, d2);
+    return x[0] >= 0.0;
+}
+
+# out = a - b, for three f64s each.
+fn _rg_ok_take(out: *f64, a0: f64, a1: f64, a2: f64, b0: f64, b1: f64, b2: f64) {
+    var d0, d1, d2 = _gcr_td_add(a0, a1, a2, -b0, -b1, -b2);
+    var h, m, l = _gcr_td_norm(d0, d1, d2);
+    out[0] = h;
+    out[1] = m;
+    out[2] = l;
+    return 0;
+}
+
+# An Oklab colour as sRGB, each channel the byte nearest to the exact one, and opaque. Light that sRGB doesn't have
+# counts as the nearest that it has, and a NaN as none. 0 when the allocation is refused.
+#must_use
+fn oklab_to_srgba(c) {
+    var lin = oklab_to_lin_rgba(c);
+    if (lin == 0) { return 0; }
+    var exact: f64[9];
+    var have = 0;
+    var out: u8[4];
+    var i = 0;
+    while (i < 3) {
+        var x: f64 = f32_to(load32(lin + 4 * i));
+        var byte = 0;
+        if (x >= 1.0) { byte = 255; }
+        if (x > 0.0 && x < 1.0) {
+            byte = _rg_ok_byte(x);
+            if (byte < 0) {
+                # The light is the f32 next to the exact one, and that is at a border.
+                if (have == 0) { _rg_ok_lin_rows(c, &exact, &exact + 24, &exact + 48); }
+                have = 1;
+                var v: f64 = _rg_ok_value(x);
+                var k = f64_to(v);
+                byte = k + _rg_ok_reaches(&exact + 24 * i, k);
+            }
+        }
+        out[i] = byte;
+        i = i + 1;
+    }
+    lin_rgba_free(lin);
+    return srgba_new(out[0], out[1], out[2], 255);
 }
 
 # ── Colour temperature ────────

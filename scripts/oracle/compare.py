@@ -18,6 +18,7 @@ from collections import OrderedDict, defaultdict
 # The bound is in the group's distance unit (ULPs for floats).
 _ADR002 = "ADR 002: glibc's f32 libm is not correctly rounded; ranga's is"
 _ADR004 = "ADR 004: bilateral rounds its weighted mean; Rust truncated it"
+_ADR011 = "ADR 011: bilinear and bicubic sampling rounds to the nearest byte; Rust truncated it"
 _ADR008 = ("ADR 008: JSON numbers decode correctly rounded; serde_json's default "
            "float parser is best effort")
 ACCEPTED = {
@@ -25,6 +26,9 @@ ACCEPTED = {
     "oklch_to_oklab.b": (2, _ADR002),
     "color_temperature": (2, _ADR002),
     "bilateral": (1, _ADR004),
+    "resize.smooth": (1, _ADR011),
+    "affine_transform.smooth": (1, _ADR011),
+    "perspective.smooth": (1, _ADR011),
     "serde_dec.f64": (1, _ADR008),
     "serde_long.f64": (2, _ADR008),
 }

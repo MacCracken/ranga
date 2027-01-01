@@ -7,6 +7,9 @@
 # skipped (accepted within a bound by an ADR, see compare.py): oklch_to_oklab.b
 # skipped (accepted within a bound by an ADR, see compare.py): color_temperature
 # skipped (accepted within a bound by an ADR, see compare.py): bilateral
+# skipped (accepted within a bound by an ADR, see compare.py): resize.smooth
+# skipped (accepted within a bound by an ADR, see compare.py): affine_transform.smooth
+# skipped (accepted within a bound by an ADR, see compare.py): perspective.smooth
 # skipped (accepted within a bound by an ADR, see compare.py): serde_dec.f64
 # skipped (accepted within a bound by an ADR, see compare.py): serde_long.f64
 
@@ -43,16 +46,16 @@ fn golden_check_all() {
     golden_expect("affine_inverse.tx", 206, 0x5162311B9FB5C0C6);
     golden_expect("affine_inverse.ty", 206, 0x5B55ACA39BBB0998);
     golden_expect("affine_transform.code", 120, 0x66DAB5DD7263593B);
-    golden_expect("affine_transform", 120, 0xBD4D93A371D4D130);
+    golden_expect("affine_transform", 40, 0xD0EF0241EFFF902E);
     golden_expect("affine_nonfinite.code", 18, 0x0886A8D26C71B19F);
     golden_expect("affine_nonfinite", 18, 0x8FE39200F3AA98F1);
     golden_expect("affine_is_identity", 5, 0x8B0C0E35EF0FAC44);
     golden_expect("resize.code", 48, 0x225F48CB0D09509D);
-    golden_expect("resize", 48, 0x547D4ECA41F42FBE);
+    golden_expect("resize", 16, 0xB5FAA2F1322DB38D);
     golden_expect("perspective.m", 28, 0xF6724039D7E01CD9);
     golden_expect("perspective.inv", 27, 0xBB375137B9470A95);
     golden_expect("perspective.code", 9, 0x7F9DDEED1D6BC178);
-    golden_expect("perspective", 9, 0xEF9CADBB7F8F63F6);
+    golden_expect("perspective", 3, 0xC68EB555A62361AA);
     golden_expect("yuv_fwd.601", 6, 0x7F4C785B374FF488);
     golden_expect("yuv_fwd.709", 6, 0x220A95C63DE8C126);
     golden_expect("yuv_fwd.2020", 6, 0x078C22758EF77649);

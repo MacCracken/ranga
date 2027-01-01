@@ -405,6 +405,47 @@ fn _ok_exact() {
 }
 _ok_exact();
 
+# ── Oklab to bytes (ADR 011) ──
+fn _ok_bytes(l, a, b) {
+    var c = oklab_new(l, a, b);
+    var s = oklab_to_srgba(c);
+    var all = (srgba_r(s) << 24) | (srgba_g(s) << 16) | (srgba_b(s) << 8) | srgba_a(s);
+    srgba_free(s);
+    oklab_free(c);
+    return all;
+}
+fn _ok_byte_tests() {
+    # There and back again is the same colour: every grey, and 4,096 others.
+    var other = 0;
+    for (var i = 0; i < 4096 + 256; i += 1) {
+        var c = srgba_new((i & 15) * 17, ((i >> 4) & 15) * 17, ((i >> 8) & 15) * 17, 255);
+        if (i >= 4096) { srgba_set(c, i - 4096, i - 4096, i - 4096, 255); }
+        var lab = srgba_to_oklab(c);
+        var back = oklab_to_srgba(lab);
+        if (srgba_eq(c, back) == 0) { other = other + 1; }
+        srgba_free(back);
+        oklab_free(lab);
+        srgba_free(c);
+    }
+    assert_eq(other, 0, "4,352 colours through Oklab and back are the same bytes");
+    # At the border between two bytes, where the nearest f32 of the light is on the other side. The exact light, by
+    # Ottosson's printed decimals in fractions, tells: 231, 226, and 5 in the straight part of the curve.
+    assert_eq((_ok_bytes(0x3F4EDB85, 0xBE4F5FF5, 0x3E177268) >> 16) & 255, 231, "a green at a border");
+    assert_eq((_ok_bytes(0x3F53A837, 0xBE118122, 0x3DF6DEDC) >> 16) & 255, 226, "another one");
+    assert_eq(_ok_bytes(0x3DE36A5C, 0x3C000E8D, 0xBCAFB705) >> 24, 5, "and a dark red");
+    # 9 and 10, the last border in that part: two greys next to each other.
+    assert_eq(_ok_bytes(0x3E11BFDC, 0, 0), 0x090909FF, "a grey a hair below it is 9");
+    assert_eq(_ok_bytes(0x3E11BFDD, 0, 0), 0x0A0A0AFF, "and the next f32 is 10");
+    # Light that sRGB doesn't have, and none at all.
+    assert_eq(_ok_bytes(0x3F800000, 0x3F000000, 0x3F000000) & 0xFF00FFFF, 0xFF0000FF,
+      "too much red is 255, and no blue 0");
+    assert_eq(_ok_bytes(0x40000000, 0, 0), 0xFFFFFFFF, "brighter than white is white");
+    assert_eq(_ok_bytes(0xBF800000, 0, 0), 0x000000FF, "darker than black is black, and opaque");
+    assert_eq(_ok_bytes(0x7FC00000, 0, 0), 0x000000FF, "and so is a NaN");
+    return 0;
+}
+_ok_byte_tests();
+
 # Round-trip through the inverse matrices.
 var lin_back2 = oklab_to_lin_rgba(ok_red);
 assert_eq(approx(f32_to(lin_rgba_r(lin_back2)), F64_ONE, 0.001), 1, "oklab -> linear round-trips r");

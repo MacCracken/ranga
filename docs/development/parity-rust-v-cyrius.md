@@ -59,6 +59,11 @@
 > **Updated for 2.5.2.** `From<LinRgba> for Oklab`, `From<Srgba> for Oklab` and
 > `From<Oklab> for LinRgba` move from PARITY to IMPROVED: each result is the f32 nearest to
 > the exact one ([ADR 010](../adr/010-oklab-is-the-nearest-f32.md)).
+>
+> **Updated for 2.5.3.** `resize`, `affine_transform` and `perspective_transform` move from
+> PARITY to IMPROVED: with the bilinear and bicubic filters they round to the nearest byte,
+> where Rust drops the fraction
+> ([ADR 011](../adr/011-sampling-rounds-to-the-nearest-byte.md)).
 
 ## How each item is classified
 
@@ -80,10 +85,10 @@ item is either ported or given an ADR. Nothing stays SUSPECT.
 | Area (Rust files) | Items | PARITY | IMPROVED | DIV-DOC | PARTIAL | MISSING | SUSPECT |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | error, lib, pixel, color, convert | 88 | 63 | 9 | 16 | 0 | 0 | 0 |
-| filter, transform, histogram | 73 | 52 | 18 | 3 | 0 | 0 | 0 |
+| filter, transform, histogram | 73 | 49 | 21 | 3 | 0 | 0 | 0 |
 | composite, blend, icc, spectral, hwaccel | 70 | 60 | 5 | 5 | 0 | 0 | 0 |
 | gpu (context, buffer, shaders, pipeline) | 72 | 39 | 0 | 4 | 9 | 14 | 6 |
-| **Total** | **303** | **214** | **32** | **28** | **9** | **14** | **6** |
+| **Total** | **303** | **211** | **35** | **28** | **9** | **14** | **6** |
 
 (At 2.3.3: 207 parity, 9 improved, 29 divergent, 19 partial, 33 missing, 6 suspect.)
 
@@ -162,6 +167,10 @@ convention, so the two totals are not comparable line for line.
   ADR 010): the f32 nearest to the exact result. Rust works in f32s, which misses it for two
   thirds of all values and gives each grey a tint. `oklab_to_oklch` and `oklch_to_oklab` are
   compared with Rust on Rust's own Oklab.
+- **`resize`, `affine_transform`, `perspective_transform`** (2.5.3, ADR 011): the bilinear and
+  bicubic filters round to the nearest byte, and `resize` decides it on the exact value. Rust
+  drops the fraction, which made a smaller picture 0.44 of a level darker on average and took
+  a level from flat areas. The nearest-pixel filter is byte-exact with Rust.
 - **`Lut3d::from_cube`** (2.4.0, ADR 007): honours the file's `DOMAIN_MIN`/`DOMAIN_MAX`,
   which Rust skipped and so mis-applied every non-[0, 1] LUT, and reads Resolve's
   `LUT_3D_INPUT_RANGE`, which Rust rejected.

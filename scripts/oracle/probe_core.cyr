@@ -616,7 +616,8 @@ fn g_affine() {
                 if (out == 0) { o_dec(load64(ERR)); } else { o_dec(0); }
                 o_nl();
                 if (out != 0) {
-                    o_g("affine_transform"); o_dec(i); o_byte(46); o_dec(fi); o_t("u8");
+                    if (fi == SF_NEAREST) { o_g("affine_transform"); } else { o_g("affine_transform.smooth"); }
+                    o_dec(i); o_byte(46); o_dec(fi); o_t("u8");
                     o_bytes(pixel_buffer_data(out), 30 * 30 * 4); o_nl();
                     pixel_buffer_free(out);
                 }
@@ -708,7 +709,8 @@ fn g_resize() {
                 if (out == 0) { o_dec(load64(ERR)); } else { o_dec(0); }
                 o_nl();
                 if (out != 0) {
-                    o_g("resize"); o_str(iname); o_byte(46); o_dec(si); o_byte(46); o_dec(fi); o_t("u8");
+                    if (fi == SF_NEAREST) { o_g("resize"); } else { o_g("resize.smooth"); }
+                    o_str(iname); o_byte(46); o_dec(si); o_byte(46); o_dec(fi); o_t("u8");
                     o_bytes(pixel_buffer_data(out), nw * nh * 4); o_nl();
                     pixel_buffer_free(out);
                 }
@@ -778,7 +780,8 @@ fn g_perspective() {
                 if (out == 0) { o_dec(load64(ERR)); } else { o_dec(0); }
                 o_nl();
                 if (out != 0) {
-                    o_g("perspective"); o_dec(qi); o_byte(46); o_dec(fi); o_t("u8");
+                    if (fi == SF_NEAREST) { o_g("perspective"); } else { o_g("perspective.smooth"); }
+                    o_dec(qi); o_byte(46); o_dec(fi); o_t("u8");
                     o_bytes(pixel_buffer_data(out), 24 * 24 * 4); o_nl();
                     pixel_buffer_free(out);
                 }

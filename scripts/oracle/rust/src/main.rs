@@ -436,7 +436,7 @@ fn main() {
                     let r = transform::affine_transform(&img, a, 30, 30, *fl);
                     let key = format!("{i}.{fi}");
                     o.code("affine_transform.code", &key, &r);
-                    if let Ok(out) = r { o.u8s("affine_transform", &key, out.data()); }
+                    if let Ok(out) = r { o.u8s(if fi == 0 { "affine_transform" } else { "affine_transform.smooth" }, &key, out.data()); }
                 }
             }
         }
@@ -481,7 +481,7 @@ fn main() {
                     let key = format!("{iname}.{si}.{fi}");
                     let r = transform::resize(im, *nw, *nh, *fl);
                     o.code("resize.code", &key, &r);
-                    if let Ok(out) = r { o.u8s("resize", &key, out.data()); }
+                    if let Ok(out) = r { o.u8s(if fi == 0 { "resize" } else { "resize.smooth" }, &key, out.data()); }
                 }
             }
         }
@@ -510,7 +510,7 @@ fn main() {
                         let key = format!("{qi}.{fi}");
                         let res = transform::perspective_transform(&img, &p, 24, 24, *fl);
                         o.code("perspective.code", &key, &res);
-                        if let Ok(out) = res { o.u8s("perspective", &key, out.data()); }
+                        if let Ok(out) = res { o.u8s(if fi == 0 { "perspective" } else { "perspective.smooth" }, &key, out.data()); }
                     }
                 }
             }
