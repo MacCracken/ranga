@@ -5,6 +5,12 @@
 
 ## Version
 
+**2.5.2**: what salai's port asked for.
+- **Oklab is the f32 nearest to the exact result, both ways**
+  ([ADR 010](../adr/010-oklab-is-the-nearest-f32.md)). In f32s, as Rust has it, two thirds of the
+  results missed that, and every grey had a tint.
+- Three items move from Parity to Improved. No API, dependency or pin changed.
+
 **2.5.1**: the two issues that kiran's port filed.
 - **Greys stay as they are, and pictures don't get darker.** Nine f32 filters round to the
   nearest byte where they dropped the fraction, as Rust does
@@ -169,8 +175,8 @@ build printed a drift warning; the two now agree.
 Rust reference: **13,958 lines** at `rust-old/src` (frozen — the parity oracle,
 do not edit), of which `gpu/` is 4,047.
 
-Cyrius port: **15,119 lines** across 24 modules plus `main.cyr`, bundled to
-`dist/ranga.cyr` (14,889 at 2.5.0, 14,803 at 2.4.0, 12,035 across 21 at 2.3.3). 2.4.0 added
+Cyrius port: **15,247 lines** across 24 modules plus `main.cyr`, bundled to
+`dist/ranga.cyr` (15,119 at 2.5.1, 14,889 at 2.5.0, 14,803 at 2.4.0, 12,035 across 21 at 2.3.3). 2.4.0 added
 `decimal.cyr`, `cube.cyr` and `serde.cyr`.
 
 | Module | Lines | Ported from |
@@ -179,7 +185,7 @@ Cyrius port: **15,119 lines** across 24 modules plus `main.cyr`, bundled to
 | `bytevec.cyr` | 223 | — (internalized, see plan §3) |
 | `simd_u8.cyr` | 631 | — (hand-encoded SSE2 kernels) |
 | `pixel.cyr` | 520 | `pixel.rs` |
-| `color.cyr` | 1,189 | `color.rs` |
+| `color.cyr` | 1,317 | `color.rs` |
 | `composite.cyr` | 728 | `composite.rs` |
 | `histogram.cyr` | 520 | `histogram.rs` |
 | `transform.cyr` | 906 | `transform.rs` |
@@ -211,13 +217,13 @@ Line counts are the ones `cyrius distlib` reports.
 
 | Bundle | Lines | Contents |
 | --- | ---: | --- |
-| `dist/ranga.cyr` | 11,088 | core, no external deps |
-| `dist/ranga-spectral.cyr` | 11,256 | core + `spectral.cyr` (needs prakash) |
-| `dist/ranga-hwaccel.cyr` | 11,299 | core + `hwaccel.cyr` (needs ai-hwaccel) |
-| `dist/ranga-gpu.cyr` | 14,725 | core + the six `gpu_*` modules (needs mabda 4.4.0 or later and cyrius 6.7.21 or later) |
+| `dist/ranga.cyr` | 11,216 | core, no external deps |
+| `dist/ranga-spectral.cyr` | 11,384 | core + `spectral.cyr` (needs prakash) |
+| `dist/ranga-hwaccel.cyr` | 11,427 | core + `hwaccel.cyr` (needs ai-hwaccel) |
+| `dist/ranga-gpu.cyr` | 14,853 | core + the six `gpu_*` modules (needs mabda 4.4.0 or later and cyrius 6.7.21 or later) |
 
 At 2.4.0 each bundle gained 2,748 lines: the three new modules and the record surface.
-The `.deps` sidecars did not change then, nor at 2.5.0 or 2.5.1, which adds 230 lines.
+The `.deps` sidecars did not change then, nor at 2.5.0, 2.5.1, which adds 230 lines, or 2.5.2, which adds 128.
 
 A toolchain older than 6.7.23 still builds the core bundle, but ignores 12 of the 26
 `#inline` marks added at 2.5.0 and prints a warning for each. The gpu bundle needs 6.7.21,
@@ -251,12 +257,12 @@ before the tag.
 
 ## Tests
 
-**3,101 assertions across 27 suites, 0 failures, on an AMD host** (3,082 at 2.5.0; 2,839
+**3,119 assertions across 27 suites, 0 failures, on an AMD host** (3,101 at 2.5.1; 3,082 at 2.5.0; 2,839
 across 26 at 2.4.0; 2,268 across 24 at 2.3.3; 1,971 across 19 at 2.2.0). 208 of them are GPU
 assertions that run only when an AMD or NVIDIA context opens: 23 in `gpu.tcyr`, 50 in
 `gpu_kernels.tcyr`, 127 in `gpu_pipeline.tcyr` and 8 in `gpu_spirv.tcyr`. A host without
 one, such as CI, prints `SKIPPED: N hardware assertions` for each suite and runs the
-other 2,893. On a GPU host each count is asserted, so it cannot drift.
+other 2,911. On a GPU host each count is asserted, so it cannot drift.
 
 **No host skips the compilers.** `gpu_kernels.tcyr` compiles all twelve kernels with
 mabda's GFX9 and SM75 back ends, which need no GPU, and checks how many buffers each one
@@ -292,7 +298,7 @@ its 55 exact groups (about 2.1 million values, checked by digest with no `cargo`
 | Suite | Assertions |
 | --- | ---: |
 | `icc.tcyr` | 306 |
-| `color.tcyr` | 284 |
+| `color.tcyr` | 302 |
 | `cube.tcyr` | 212 |
 | `transform.tcyr` | 207 |
 | `gpu_pipeline.tcyr` | 183 |
@@ -386,12 +392,12 @@ the same global before the read, but the shadowing was real. They are now
 
 ## Parity
 
-**Review of 2026-11-02 (at 2.1.1), 303 Rust public items, updated through 2.5.1:**
+**Review of 2026-11-02 (at 2.1.1), 303 Rust public items, updated through 2.5.2:**
 
 | Status | Count | At 2.3.3 |
 | --- | ---: | ---: |
-| Parity | 217 | 207 |
-| Improved on Rust | 29 | 9 |
+| Parity | 214 | 207 |
+| Improved on Rust | 32 | 9 |
 | Divergent, documented | 28 | 29 |
 | Partial | 9 | 19 |
 | Missing | 14 | 33 |

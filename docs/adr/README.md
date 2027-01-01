@@ -28,5 +28,6 @@ Decisions about ranga — what we chose, the context, and the consequences we ac
 - [007 — `.cube` domains are honoured, and Resolve's INPUT_RANGE is read](007-cube-domain-is-honoured.md)
 - [008 — serde is JSON in serde_json's form, with correctly rounded numbers](008-serde-codecs-are-json-in-serde-json-form.md)
 - [009 — The f32 filters round to the nearest byte](009-the-f32-filters-round-to-the-nearest-byte.md)
+- [010 — Oklab is the f32 nearest to the exact result](010-oklab-is-the-nearest-f32.md)
 
 The first two ADRs use three-digit numbers. New ones continue that series (`003-…`).

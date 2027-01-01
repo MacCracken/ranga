@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [2.5.2] - 2027-01-01
+
+A grey has no tint in Oklab any more. salai's port asked for it. Oklab and Oklch values move in their last
+digits; nothing else does. No public name, dependency or pin changed.
+
+### Changed
+
+- **Oklab is the f32 nearest to the exact result**, both ways
+  ([ADR 010](docs/adr/010-oklab-is-the-nearest-f32.md)): `lin_rgba_to_oklab`, `srgba_to_oklab` and
+  `oklab_to_lin_rgba`. In f32s two thirds of the results were off, by up to 2 units in the last
+  digit for `L` and by anything for the `a` and `b` of a grey: (161, 161, 161) had an `a` of
+  0.0000002 in place of 0.00000000006. Whoever holds their bits in a test has to renew them.
+
+### Performance
+
+- Linear light to Oklab takes 0.60 µs instead of 0.25, the way back 0.13 instead of 0.12, and from
+  bytes 0.94 instead of 0.72. A grey takes 4 µs.
+
 ## [2.5.1] - 2026-12-31
 
 Greys stay as they are and pictures no longer get darker. A blur takes a twentieth of the time

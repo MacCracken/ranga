@@ -335,6 +335,76 @@ assert_eq(approx(f32_to(oklab_l(ok_white)), F64_ONE, 0.001), 1, "linear white is
 assert_eq(approx(f32_to(oklab_a(ok_white)), 0, 0.001), 1, "linear white is achromatic in a");
 assert_eq(approx(f32_to(oklab_b(ok_white)), 0, 0.001), 1, "linear white is achromatic in b");
 
+# ── Oklab to the nearest f32 (ADR 010) ──
+# The numbers are the exact results, rounded once: Ottosson's printed decimals in fractions, and the roots and the
+# power of sRGB between bounds that are proven (kiran's scripts/oracle/exact.py). None comes from ranga or from Rust.
+fn _ok_three(c, l, a, b) {
+    var is = (load32(c) & 0xFFFFFFFF) == l && (load32(c + 4) & 0xFFFFFFFF) == a && (load32(c + 8) & 0xFFFFFFFF) == b;
+    fl_free(c);
+    return is;
+}
+fn _ok_is(r, g, b, l, a, bb) {
+    var c = srgba_new(r, g, b, 255);
+    assert_eq(_ok_three(srgba_to_oklab(c), l, a, bb), 1, "a colour in bytes is the nearest Oklab");
+    srgba_free(c);
+    return 0;
+}
+fn _ok_lin_is(r, g, b, l, a, bb) {
+    var c = lin_rgba_new(r, g, b, 0);
+    assert_eq(_ok_three(lin_rgba_to_oklab(c), l, a, bb), 1, "and so is one in linear light");
+    lin_rgba_free(c);
+    return 0;
+}
+fn _ok_back_is(l, a, b, r, g, bb) {
+    var c = oklab_new(l, a, b);
+    assert_eq(_ok_three(oklab_to_lin_rgba(c), r, g, bb), 1, "and the way back");
+    oklab_free(c);
+    return 0;
+}
+fn _ok_exact() {
+    # Four greys first: in f32s the second one had an `a` of 0.0000002, which is 0.00000000006.
+    _ok_is(129, 129, 129, 0x3F1A6E6C, 0x2E56C705, 0x32C125E4);
+    _ok_is(161, 161, 161, 0x3F3580FE, 0x2E7C6DCE, 0x32E301FE);
+    _ok_is(1, 1, 1, 0x3D89A293, 0x2CBF6AF3, 0x312C240D);
+    _ok_is(255, 255, 255, 0x3F800000, 0x2EB20487, 0x33201718);
+    _ok_is(255, 0, 0, 0x3F20C1AF, 0x3E664281, 0x3E00DDDA);
+    _ok_is(0, 0, 255, 0x3EE76E58, 0xBD04F19D, 0xBE9F809E);
+    _ok_is(200, 100, 50, 0x3F1D2477, 0x3DCDB8F8, 0x3DCE51F4);
+    _ok_is(10, 11, 12, 0x3E186C7D, 0xBA85C269, 0xBB2631BE);
+    # A light below 0, and one above 1.
+    _ok_lin_is(0x3F000000, 0x3F000000, 0x3F000000, 0x3F4B2FF5, 0x2E8D4AF1, 0x32FE209C);
+    _ok_lin_is(0xBDCCCCCD, 0x3E4CCCCD, 0x3727C5AC, 0x3EF05E74, 0xBE5F545E, 0x3DC90AAD);
+    _ok_lin_is(0x40600000, 0x3E800000, 0x00000000, 0x3F817B88, 0x3E8C060B, 0x3E509FA7);
+    _ok_back_is(0x3F000000, 0x3DCCCCCD, 0xBDCCCCCD, 0x3E5FF45E, 0x3D772986, 0x3EA45F15);
+    _ok_back_is(0x3F400000, 0x00000000, 0x00000000, 0x3ED80000, 0x3ED80000, 0x3ED80000);
+    _ok_back_is(0x3E4CCCCD, 0xBE99999A, 0x3E800000, 0xBCBF5F25, 0x3CBF73C4, 0xBC0C9C44);
+    _ok_back_is(0x3727C5AC, 0x37A7C5AC, 0x00000000, 0x28C61281, 0xA7DFEDAC, 0x2625E5B3);
+    # The f64s, where they can tell, say the same as the three f64s, which decide every grey.
+    var differ = 0;
+    var left = 0;
+    for (var i = 0; i < 4096; i += 1) {
+        var r: f64 = _rg_ok_light((i & 15) * 17);
+        var g: f64 = _rg_ok_light(((i >> 4) & 15) * 17);
+        var b: f64 = _rg_ok_light(((i >> 8) & 15) * 17);
+        var fast: i64[2];
+        if (_rg_ok_lab_fast(r, g, b, &fast) == 1) {
+            if (_ok_three(_rg_ok_lab_exact(r, g, b), load32(&fast), load32(&fast + 4), load32(&fast + 8)) == 0) {
+                differ = differ + 1;
+            }
+        } else {
+            left = left + 1;
+        }
+    }
+    assert_eq(differ, 0, "4,096 colours, worked out both ways");
+    assert_eq(left >= 16, 1, "and the 16 greys among them are not for the f64s");
+    # No colour
+    var inf = lin_rgba_new(0x7F800000, 0, 0, 0);
+    assert_eq(_ok_three(lin_rgba_to_oklab(inf), 0x7FC00000, 0x7FC00000, 0x7FC00000), 1, "an infinite light has none");
+    lin_rgba_free(inf);
+    return 0;
+}
+_ok_exact();
+
 # Round-trip through the inverse matrices.
 var lin_back2 = oklab_to_lin_rgba(ok_red);
 assert_eq(approx(f32_to(lin_rgba_r(lin_back2)), F64_ONE, 0.001), 1, "oklab -> linear round-trips r");

@@ -354,6 +354,50 @@ fn g_cmyk() {
     return 0;
 }
 
+# What Rust makes of a byte of sRGB: Oklab in f32s throughout. ranga's own is the exact one rounded once (ADR 010), so
+# Oklch is given this, and is compared on the input that Rust has.
+var _O_OK_M1_00 = 0x3FDA61D629F2E197;   # 0.4122214708
+var _O_OK_M1_01 = 0x3FE129A2D9E60E32;   # 0.5363325363
+var _O_OK_M1_02 = 0x3FAA572112081026;   # 0.0514459929
+var _O_OK_M1_10 = 0x3FCB1FA76156A7C5;   # 0.2119034982
+var _O_OK_M1_11 = 0x3FE5C84A69936914;   # 0.6806995451
+var _O_OK_M1_12 = 0x3FBB7E5DF0497455;   # 0.1073969566
+var _O_OK_M1_20 = 0x3FB69AFD7A044C17;   # 0.0883024619
+var _O_OK_M1_21 = 0x3FD207AE728A2F45;   # 0.2817188376
+var _O_OK_M1_22 = 0x3FE428C9177A5EDB;   # 0.6299787005
+var _O_OK_M2_00 = 0x3FCAF02A3FE8A4FA;   # 0.2104542553
+var _O_OK_M2_01 = 0x3FE9655120032AAD;   # 0.7936177850
+var _O_OK_M2_02 = 0x3F70ADD9BD572B38;   # 0.0040720468
+var _O_OK_M2_10 = 0x3FFFA5E1BFFFDE12;   # 1.9779984951
+var _O_OK_M2_11 = 0x40036DC1BFFE5D3E;   # 2.4285922050
+var _O_OK_M2_12 = 0x3FDCD686FFF371A5;   # 0.4505937099
+var _O_OK_M2_20 = 0x3F9A869680B729E0;   # 0.0259040371
+var _O_OK_M2_21 = 0x3FE90C776001F502;   # 0.7827717662
+var _O_OK_M2_22 = 0x3FE9E0AC0001353D;   # 0.8086757660
+fn _o_dot3(m0: f32, m1: f32, m2: f32, x: f32, y: f32, z: f32) {
+    return m0 * x + m1 * y + m2 * z;
+}
+fn o_rust_oklab(c) {
+    var r = load32(c);
+    var g = load32(c + 4);
+    var b = load32(c + 8);
+
+    var l = _o_dot3(f32_from(_O_OK_M1_00), f32_from(_O_OK_M1_01), f32_from(_O_OK_M1_02), r, g, b);
+    var m = _o_dot3(f32_from(_O_OK_M1_10), f32_from(_O_OK_M1_11), f32_from(_O_OK_M1_12), r, g, b);
+    var s = _o_dot3(f32_from(_O_OK_M1_20), f32_from(_O_OK_M1_21), f32_from(_O_OK_M1_22), r, g, b);
+
+    # _rg_f32_cbrt, not ganita_f32_cbrt: the stdlib routine returns NaN for 0.0
+    # and linear black makes all three of these zero. See src/error.cyr.
+    var lc = _rg_f32_cbrt(l);
+    var mc = _rg_f32_cbrt(m);
+    var sc = _rg_f32_cbrt(s);
+
+    var ol = _o_dot3(f32_from(_O_OK_M2_00), f32_from(_O_OK_M2_01), f32_from(f64_neg(_O_OK_M2_02)), lc, mc, sc);
+    var oa = _o_dot3(f32_from(_O_OK_M2_10), f32_from(f64_neg(_O_OK_M2_11)), f32_from(_O_OK_M2_12), lc, mc, sc);
+    var ob = _o_dot3(f32_from(_O_OK_M2_20), f32_from(_O_OK_M2_21), f32_from(f64_neg(_O_OK_M2_22)), lc, mc, sc);
+    return oklab_new(ol, oa, ob);
+}
+
 fn g_oklch() {
     var r = 0;
     while (r < 256) {
@@ -362,7 +406,9 @@ fn g_oklch() {
             var b = 0;
             while (b < 256) {
                 var c = srgba_new(r, g, b, 255);
-                var lab = srgba_to_oklab(c);
+                var lin = srgba_to_lin_rgba(c);
+                var lab = o_rust_oklab(lin);
+                lin_rgba_free(lin);
                 var lch = oklab_to_oklch(lab);
                 o_g("oklab_to_oklch.c"); o_k3(r, g, b); o_t("f32"); o_hex(oklch_c(lch), 8); o_nl();
                 o_g("oklab_to_oklch.h"); o_k3(r, g, b); o_t("f32"); o_hex(oklch_h(lch), 8); o_nl();

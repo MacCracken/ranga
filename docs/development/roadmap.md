@@ -8,13 +8,13 @@
 
 ## Where things stand
 
-The port shipped as **2.0.0** and is at **2.5.1** on cyrius 6.7.24. The 2026-11-02 review
-of all 303 public Rust items, updated through 2.5.1, finds:
+The port shipped as **2.0.0** and is at **2.5.2** on cyrius 6.7.24. The 2026-11-02 review
+of all 303 public Rust items, updated through 2.5.2, finds:
 
-- 217 at parity;
-- 29 improved on Rust: the three blurs (2.3.1), `bilateral` (2.3.2), `from_cube` and
-  the 11 serde items (2.4.0), and eight filters that round to the nearest byte (2.5.1)
-  among them;
+- 214 at parity;
+- 32 improved on Rust: the three blurs (2.3.1), `bilateral` (2.3.2), `from_cube` and
+  the 11 serde items (2.4.0), eight filters that round to the nearest byte (2.5.1), and
+  the three conversions to and from Oklab (2.5.2) among them;
 - 28 that diverge on purpose, with the reason written down;
 - 9 partial and 14 missing, all GPU;
 - **6 that compute something different from Rust without a documented reason**. All

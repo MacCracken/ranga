@@ -55,6 +55,10 @@
 > to IMPROVED: they round to the nearest byte, where Rust drops the fraction
 > ([ADR 009](../adr/009-the-f32-filters-round-to-the-nearest-byte.md)). `unsharp_mask`,
 > IMPROVED before, does so too.
+>
+> **Updated for 2.5.2.** `From<LinRgba> for Oklab`, `From<Srgba> for Oklab` and
+> `From<Oklab> for LinRgba` move from PARITY to IMPROVED: each result is the f32 nearest to
+> the exact one ([ADR 010](../adr/010-oklab-is-the-nearest-f32.md)).
 
 ## How each item is classified
 
@@ -75,11 +79,11 @@ item is either ported or given an ADR. Nothing stays SUSPECT.
 
 | Area (Rust files) | Items | PARITY | IMPROVED | DIV-DOC | PARTIAL | MISSING | SUSPECT |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| error, lib, pixel, color, convert | 88 | 66 | 6 | 16 | 0 | 0 | 0 |
+| error, lib, pixel, color, convert | 88 | 63 | 9 | 16 | 0 | 0 | 0 |
 | filter, transform, histogram | 73 | 52 | 18 | 3 | 0 | 0 | 0 |
 | composite, blend, icc, spectral, hwaccel | 70 | 60 | 5 | 5 | 0 | 0 | 0 |
 | gpu (context, buffer, shaders, pipeline) | 72 | 39 | 0 | 4 | 9 | 14 | 6 |
-| **Total** | **303** | **217** | **29** | **28** | **9** | **14** | **6** |
+| **Total** | **303** | **214** | **32** | **28** | **9** | **14** | **6** |
 
 (At 2.3.3: 207 parity, 9 improved, 29 divergent, 19 partial, 33 missing, 6 suspect.)
 
@@ -154,6 +158,10 @@ convention, so the two totals are not comparable line for line.
   round to the nearest byte. Rust drops the fraction, which made a picture up to half a
   level darker on average with each of them, and took a level from 13 to 22 of the 256
   greys with each saturation or vibrance.
+- **`From<LinRgba> for Oklab`, `From<Srgba> for Oklab`, `From<Oklab> for LinRgba`** (2.5.2,
+  ADR 010): the f32 nearest to the exact result. Rust works in f32s, which misses it for two
+  thirds of all values and gives each grey a tint. `oklab_to_oklch` and `oklch_to_oklab` are
+  compared with Rust on Rust's own Oklab.
 - **`Lut3d::from_cube`** (2.4.0, ADR 007): honours the file's `DOMAIN_MIN`/`DOMAIN_MAX`,
   which Rust skipped and so mis-applied every non-[0, 1] LUT, and reads Resolve's
   `LUT_3D_INPUT_RANGE`, which Rust rejected.
@@ -207,6 +215,7 @@ convention, so the two totals are not comparable line for line.
 | --- | --- | --- | --- |
 | `linear_to_srgb`, `From<LinRgba> for Srgba`, `From<Srgba> for Hsl`, `From<Hsl> for Srgba`, `cmyk_to_srgb`, `srgb_to_cmyk`, `From<Oklab> for Oklch`, `rgbaf32_to_rgba8` | color.cyr, convert.cyr | PARITY (2.2.0) | Were SUSPECT: f64 where Rust is f32. Rewritten in f32 in Rust's order; bit-exact over the oracle's grids and, for the byte paths, every f32 in [0, 1]. |
 | `From<Oklch> for Oklab`, `color_temperature` | color.cyr | DIV-DOC (2.2.0) | Were SUSPECT. Now f32 as in Rust; the residual ≤ 2 ULP is glibc's libm rounding, accepted by ADR 002. |
+| `From<LinRgba> for Oklab`, `From<Srgba> for Oklab`, `From<Oklab> for LinRgba` | color.cyr | IMPROVED ×3 (2.5.2) | Were PARITY with Rust's f32 arithmetic. Now the nearest f32 (ADR 010). |
 | `BufferPool::new` (and acquire/release) | pixel.cyr | PARITY (2.2.0) | Was SUSPECT: eager `max_buffers` slots. Now a growable array with swap_remove, like Rust's Vec. |
 | `LinRgba`, `Hsl`, `CieXyz`, `CieLab`, `Cmyk`, `Oklab`, `Oklch` | color.cyr | PARITY ×7 (2.4.0) | Were PARTIAL (getters only). Each field has a setter, every struct (Srgba too) has `_clone` and `_eq` (IEEE `==`, as derived PartialEq), Srgba has `srgba_hash`, and all eight layouts are in the module header. |
 | `PixelBuffer::into_data` | `pixel_buffer_into_bv` | PARITY (2.4.0) | Was MISSING. Frees the header, hands back the bytevec. |
